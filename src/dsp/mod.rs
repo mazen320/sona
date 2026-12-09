@@ -115,6 +115,8 @@ impl ModCurve {
 }
 
 pub const DEFAULT_SAMPLE_RATE: u32 = 44_100;
+/// Hard safety cap on buffer length (~120s @ 48 kHz ≈ 46 MB stereo f32) to prevent OOM bombs.
+pub const MAX_BUFFER_FRAMES: usize = 5_760_000;
 pub const TAU: f64 = 2.0 * PI;
 
 /// Stereo floating-point audio buffer (planar left/right channels).

@@ -458,6 +458,11 @@ pub fn trim(buf: &mut AudioBuffer, start_sec: f64, end_sec: f64) {
 
 pub fn repeat_loop(buf: &mut AudioBuffer, times: usize) {
     let times = times.clamp(1, 32);
+    if times == 1 || buf.is_empty() {
+        return;
+    }
+    let max_times = (crate::dsp::MAX_BUFFER_FRAMES / buf.len()).max(1);
+    let times = times.min(max_times);
     if times == 1 {
         return;
     }

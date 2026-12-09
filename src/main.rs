@@ -11,6 +11,7 @@ use sona::analysis;
 use sona::dsl::{self, RenderOptions};
 use sona::json::Json;
 use sona::mcp;
+use sona::pack::{self, PackOptions};
 use sona::png;
 use sona::presets::{PRESETS, find_preset};
 use sona::studio_server;
@@ -33,9 +34,11 @@ fn run(args: &[String]) -> Result<(), String> {
     match args[0].as_str() {
         "render" => cmd_render(&args[1..]),
         "inspect" => cmd_inspect(&args[1..]),
+        "compare" => cmd_compare(&args[1..]),
         "presets" => cmd_presets(&args[1..]),
         "check" => cmd_check(&args[1..]),
         "batch" => cmd_batch(&args[1..]),
+        "pack" => cmd_pack(&args[1..]),
         "mcp" => mcp::run_stdio(),
         "studio" => cmd_studio(&args[1..]),
         "docs" | "reference" => {
@@ -378,6 +381,145 @@ fn cmd_batch(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn cmd_compare(args: &[String]) -> Result<(), String> {
+    let mut files: Vec<String> = Vec::new();
+    let mut json_out = false;
+
+    for a in args {
+        match a.as_str() {
+            "--json" => json_out = true,
+            flag if flag.starts_with('-') => {
+                return Err(format!("Unknown flag '{}' in compare", flag));
+            }
+            pos => files.push(pos.to_string()),
+        }
+    }
+    if files.len() != 2 {
+        return Err("Usage: sona compare <reference.wav> <candidate.wav> [--json]".to_string());
+    }
+    let ref_bytes =
+        fs::read(&files[0]).map_err(|e| format!("Cannot read '{}': {}", files[0], e))?;
+    let cand_bytes =
+        fs::read(&files[1]).map_err(|e| format!("Cannot read '{}': {}", files[1], e))?;
+    let ref_buf = wav::decode_wav(&ref_bytes)?;
+    let cand_buf = wav::decode_wav(&cand_bytes)?;
+    let rep = analysis::compare(&ref_buf, &cand_buf);
+
+    if json_out {
+        println!("{}", rep.to_json().to_pretty_string());
+    } else {
+        println!(
+            "Compare {} vs {} | Match: {:.1}% (Spectral {:.1}%, Envelope {:.1}%)",
+            files[0],
+            files[1],
+            rep.overall_match_pct,
+            rep.spectral_similarity_pct,
+            rep.envelope_similarity_pct
+        );
+        println!(
+            "  Deltas: LUFS {:+.1} | Peak {:+.1} dB | Centroid {:+.0} Hz | Duration {:+.2}s | Width {:+.2}",
+            rep.delta_lufs,
+            rep.delta_peak_dbfs,
+            rep.delta_centroid_hz,
+            rep.delta_duration_sec,
+            rep.delta_stereo_width
+        );
+        for hint in &rep.hints {
+            println!("  Hint: {}", hint);
+        }
+    }
+    Ok(())
+}
+
+fn cmd_pack(args: &[String]) -> Result<(), String> {
+    let mut in_dir: Option<String> = None;
+    let mut out_dir = "dist-audio".to_string();
+    let mut with_png = false;
+    let mut strict = false;
+    let mut ts_out: Option<PathBuf> = None;
+    let mut gd_out: Option<PathBuf> = None;
+    let mut base_url = "/audio".to_string();
+    let mut sample_rate: Option<u32> = None;
+
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-o" | "--out" => {
+                i += 1;
+                out_dir = args.get(i).ok_or("Missing argument for -o")?.clone();
+            }
+            "--ts" => {
+                i += 1;
+                ts_out = Some(PathBuf::from(args.get(i).ok_or("Missing argument for --ts")?));
+            }
+            "--gd" => {
+                i += 1;
+                gd_out = Some(PathBuf::from(args.get(i).ok_or("Missing argument for --gd")?));
+            }
+            "--base-url" => {
+                i += 1;
+                base_url = args.get(i).ok_or("Missing argument for --base-url")?.clone();
+            }
+            "--rate" | "-r" => {
+                i += 1;
+                let s = args.get(i).ok_or("Missing argument for --rate")?;
+                sample_rate = Some(s.parse().map_err(|_| format!("Invalid sample rate '{}'", s))?);
+            }
+            "--png" => with_png = true,
+            "--strict" => strict = true,
+            flag if flag.starts_with('-') => {
+                return Err(format!("Unknown flag '{}' in pack", flag));
+            }
+            pos => in_dir = Some(pos.to_string()),
+        }
+        i += 1;
+    }
+
+    let src_dir = in_dir.ok_or(
+        "Usage: sona pack <input_dir> -o <output_dir> [--ts audio.ts] [--gd audio.gd] [--base-url /audio] [--png] [--strict]",
+    )?;
+
+    let opts = PackOptions {
+        input_dir: PathBuf::from(src_dir),
+        out_dir: PathBuf::from(&out_dir),
+        with_png,
+        strict,
+        ts_out: ts_out.clone(),
+        gd_out: gd_out.clone(),
+        base_url,
+        sample_rate,
+    };
+
+    let summary = pack::build_pack(&opts)?;
+    for a in &summary.assets {
+        println!(
+            "  [{}] {} -> {} ({:.2}s, {:.1} LUFS, {:.1} KB)",
+            a.report.verdict.to_uppercase(),
+            a.source_file,
+            a.wav_file,
+            a.report.duration_sec,
+            a.report.integrated_lufs,
+            a.wav_bytes as f64 / 1024.0
+        );
+    }
+    println!(
+        "Pack built: {} asset(s) ({} pass, {} warn, {} fail) in {:.1}ms -> {}",
+        summary.assets.len(),
+        summary.passed,
+        summary.warned,
+        summary.failed,
+        summary.elapsed_ms,
+        out_dir
+    );
+    if let Some(p) = ts_out {
+        println!("TypeScript player written to {}", p.display());
+    }
+    if let Some(p) = gd_out {
+        println!("GDScript helper written to {}", p.display());
+    }
+    Ok(())
+}
+
 fn cmd_studio(args: &[String]) -> Result<(), String> {
     let mut host = "127.0.0.1".to_string();
     let mut port = 4410u16;
@@ -407,9 +549,11 @@ fn print_help() {
 USAGE:
   sona render <file.sona | -e "code" | --preset NAME> [-o out.wav] [--png proof.png] [--rate 48000] [--seed N] [--json]
   sona inspect <file.wav> [--png proof.png] [--json]
+  sona compare <reference.wav> <candidate.wav> [--json]
   sona presets [NAME | --json]
   sona check <file.sona>
   sona batch <dir> -o <out_dir> [--png]
+  sona pack <dir> -o <out_dir> [--ts audio.ts] [--gd audio.gd] [--base-url /audio] [--png] [--strict]
   sona studio [--port 4410] [--host 127.0.0.1]
   sona mcp
   sona docs

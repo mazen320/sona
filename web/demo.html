@@ -1,0 +1,630 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>sona — Zero-Asset Procedural Audio Showcase</title>
+<meta name="description" content="Playable arcade micro-game and interactive physical foley soundboard with 0 KB of audio files — 100% synthesized live in WebAssembly by sona." />
+<style>
+  :root {
+    --bg: #07090e;
+    --panel: #0e121b;
+    --panel-2: #141a27;
+    --border: #1e2638;
+    --border-hi: #303c58;
+    --text: #e8eef8;
+    --muted: #8695b0;
+    --dim: #55637c;
+    --mint: #38e0c4;
+    --mint-dim: rgba(56, 224, 196, 0.14);
+    --violet: #a86cff;
+    --amber: #f5b642;
+    --red: #ff5c77;
+    --mono: "JetBrains Mono", "Cascadia Code", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 13px; overflow: hidden; }
+  .app { display: grid; grid-template-rows: 52px 1fr; height: 100vh; }
+
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 16px; background: var(--panel); border-bottom: 1px solid var(--border); gap: 12px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand-mark { width: 10px; height: 22px; background: var(--mint); border-radius: 2px; box-shadow: 0 0 14px rgba(56, 224, 196, 0.45); }
+  .brand-name { font-family: var(--mono); font-weight: 700; font-size: 15px; letter-spacing: 0.12em; }
+  .pill {
+    font-family: var(--mono); font-size: 10px; padding: 3px 9px; border-radius: 99px;
+    border: 1px solid rgba(56, 224, 196, 0.35); background: var(--mint-dim); color: var(--mint);
+  }
+  .pill.violet { border-color: rgba(168, 108, 255, 0.4); background: rgba(168, 108, 255, 0.14); color: #caa3ff; }
+
+  .top-actions { display: flex; align-items: center; gap: 8px; }
+  button, a.btn {
+    font-family: var(--mono); font-size: 11px; font-weight: 600; text-decoration: none;
+    cursor: pointer; border-radius: 6px; border: 1px solid var(--border-hi);
+    background: var(--panel-2); color: var(--text); padding: 6px 11px;
+    transition: all 0.12s ease; display: inline-flex; align-items: center; gap: 6px;
+  }
+  button:hover, a.btn:hover { border-color: var(--mint); color: #fff; }
+  button.primary { background: var(--mint); color: #051614; border-color: var(--mint); }
+  button.active { background: var(--mint-dim); border-color: var(--mint); color: var(--mint); }
+
+  .layout { display: grid; grid-template-columns: 1fr 410px; min-height: 0; }
+
+  .stage {
+    display: flex; flex-direction: column; padding: 16px; gap: 14px; overflow-y: auto;
+  }
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    overflow: hidden;
+  }
+  .card-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 10px 14px; border-bottom: 1px solid var(--border); background: rgba(20, 26, 39, 0.55);
+  }
+  .card-title { font-family: var(--mono); font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text); }
+  .card-sub { font-family: var(--mono); font-size: 10px; color: var(--muted); }
+
+  .game-wrap { position: relative; background: #05070c; }
+  canvas#game { display: block; width: 100%; height: 300px; cursor: pointer; }
+  .hud-bar {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 14px; border-top: 1px solid var(--border); font-family: var(--mono); font-size: 11px; color: var(--muted);
+  }
+  .hud-stats { display: flex; gap: 16px; }
+  .hud-stats b { color: var(--mint); }
+
+  .pads {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; padding: 12px;
+  }
+  .pad {
+    background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px 10px 9px; cursor: pointer; text-align: left; display: flex; flex-direction: column; gap: 4px;
+    transition: all 0.1s ease;
+  }
+  .pad:hover { border-color: var(--mint); background: #192132; transform: translateY(-1px); }
+  .pad.hit { border-color: var(--mint); box-shadow: 0 0 16px rgba(56, 224, 196, 0.35); background: rgba(56, 224, 196, 0.14); }
+  .pad-name { font-family: var(--mono); font-size: 11px; font-weight: 700; color: var(--text); }
+  .pad-meta { font-family: var(--mono); font-size: 9px; color: var(--muted); }
+  .pad-cat { font-family: var(--mono); font-size: 9px; color: var(--violet); text-transform: uppercase; }
+
+  .inspector {
+    background: var(--panel); border-left: 1px solid var(--border);
+    display: flex; flex-direction: column; min-height: 0;
+  }
+  .insp-section { padding: 12px 14px; border-bottom: 1px solid var(--border); }
+  .code-box {
+    margin-top: 8px; background: #07090f; border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px 12px; font-family: var(--mono); font-size: 11px; line-height: 1.5;
+    color: #c8f5ec; white-space: pre-wrap; max-height: 220px; overflow-y: auto;
+  }
+  .telemetry {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 10px;
+  }
+  .metric {
+    background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 7px 8px;
+  }
+  .metric-k { font-family: var(--mono); font-size: 9px; color: var(--dim); text-transform: uppercase; }
+  .metric-v { font-family: var(--mono); font-size: 12px; font-weight: 700; color: var(--text); margin-top: 2px; }
+
+  .feed { flex: 1; overflow-y: auto; padding: 10px 14px; display: flex; flex-direction: column; gap: 6px; }
+  .feed-item {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 6px 9px; background: var(--panel-2); border: 1px solid var(--border);
+    border-radius: 6px; font-family: var(--mono); font-size: 10px; cursor: pointer;
+  }
+  .feed-item:hover { border-color: var(--mint); }
+  .feed-id { color: var(--mint); font-weight: 700; }
+  .feed-info { color: var(--muted); }
+
+  .loading-banner {
+    padding: 10px 14px; background: rgba(56, 224, 196, 0.1); border-bottom: 1px solid rgba(56, 224, 196, 0.25);
+    font-family: var(--mono); font-size: 11px; color: var(--mint);
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark"></div>
+      <div class="brand-name">SONA // ZERO-ASSET DEMO</div>
+      <span class="pill" id="wasmPill">Loading sona.wasm...</span>
+      <span class="pill violet">0 KB AUDIO FILES</span>
+    </div>
+    <div class="top-actions">
+      <button id="bgmBtn">♫ Synth Loop: OFF</button>
+      <a class="btn" href="./index.html">← Open Web Studio</a>
+    </div>
+  </header>
+
+  <div class="layout">
+    <main class="stage">
+      <section class="card">
+        <div class="card-head">
+          <span class="card-title">NEON PULSE — Playable Zero-Asset Micro-Game</span>
+          <span class="card-sub">SPACE / CLICK = Jump &nbsp;•&nbsp; SHIFT = Dash &nbsp;•&nbsp; R = Restart</span>
+        </div>
+        <div class="game-wrap">
+          <canvas id="game" width="840" height="300"></canvas>
+        </div>
+        <div class="hud-bar">
+          <div class="hud-stats">
+            <span>SCORE: <b id="scoreVal">0</b></span>
+            <span>COMBO: <b id="comboVal">x1</b></span>
+            <span>BEST: <b id="bestVal">0</b></span>
+            <span>SFX SYNTHESIZED: <b id="sfxCount">0</b></span>
+          </div>
+          <button id="startBtn" class="primary">▶ Start / Focus Game</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <span class="card-title">Interactive Physical Foley &amp; SFX Soundboard</span>
+          <span class="card-sub">Click any pad — synthesized live from .sona source in WASM</span>
+        </div>
+        <div class="pads" id="padGrid"></div>
+      </section>
+    </main>
+
+    <aside class="inspector">
+      <div class="loading-banner" id="bootStatus">Booting sona.wasm &amp; synthesizing sound bank...</div>
+      <div class="insp-section">
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <span class="card-title" id="inspTitle">LIVE .SONA PATCH</span>
+          <a class="btn" id="openStudioLink" href="./index.html" target="_blank" style="padding:4px 8px;font-size:10px;">Edit in Studio ↗</a>
+        </div>
+        <div class="code-box" id="inspCode">// Trigger any game action or foley pad to inspect its live .sona code</div>
+        <div class="telemetry">
+          <div class="metric"><div class="metric-k">Synth Time</div><div class="metric-v" id="mTime">—</div></div>
+          <div class="metric"><div class="metric-k">Loudness</div><div class="metric-v" id="mLufs">—</div></div>
+          <div class="metric"><div class="metric-k">Centroid</div><div class="metric-v" id="mCent">—</div></div>
+        </div>
+      </div>
+      <div class="insp-section" style="padding-bottom:6px;border-bottom:none;">
+        <span class="card-title">Live Trigger Telemetry</span>
+      </div>
+      <div class="feed" id="feed"></div>
+    </aside>
+  </div>
+</div>
+
+<script type="module">
+import { loadSona } from './sona-wasm.js';
+
+const PATCHES = {
+  jump: {
+    cat: 'game', label: 'Jump',
+    code: `duration 0.22s\nseed 7\nchirp(220Hz, 680Hz, curve=exp) |> env(2ms, 60ms, 0.2, 80ms) |> lpf(3600Hz) |> normalize(-12LUFS) |> limit(-1dB)`
+  },
+  dash: {
+    cat: 'game', label: 'Phase Dash',
+    code: `duration 0.28s\nseed 19\nlet whoosh = noise(pink) |> bpf(cutoff=sweep(500Hz, 3200Hz), q=2.2) |> env(8ms, 90ms, 0.2, 120ms)\nlet zing = saw(180Hz) |> lpf(cutoff=sweep(2400Hz, 400Hz)) |> env(4ms, 120ms, 0, 60ms) |> gain(-6dB)\nmix(whoosh, zing) |> normalize(-12LUFS) |> limit(-1dB)`
+  },
+  crystal: {
+    cat: 'game', label: 'Crystal Pickup',
+    code: `duration 0.42s\nseed 42\nlet a = modal(E6, material=glass, decay=0.22s, strike=0.8)\nlet b = at(55ms, modal(B6, material=glass, decay=0.28s, strike=0.75))\nmix(a, b) |> reverb(room=0.4, mix=0.25) |> normalize(-12LUFS) |> limit(-1dB)`
+  },
+  combo: {
+    cat: 'game', label: 'Combo Chime',
+    code: `duration 0.65s\nseed 88\nlet c1 = bell(C6) |> gain(-3dB)\nlet c2 = at(70ms, bell(E6)) |> gain(-2dB)\nlet c3 = at(140ms, bell(G6))\nlet c4 = at(210ms, bell(C7))\nmix(c1, c2, c3, c4) |> reverb(room=0.55, mix=0.32) |> normalize(-12LUFS) |> limit(-1dB)`
+  },
+  hit: {
+    cat: 'game', label: 'Barrier Impact',
+    code: `duration 0.55s\nseed 13\nlet sub = kick(freq=45Hz, pitch_drop=5.0, punch=1.0, decay=0.35s)\nlet crunch = noise(white) |> lpf(cutoff=sweep(4200Hz, 180Hz)) |> drive(4.5) |> env(1ms, 180ms, 0.1, 200ms)\nmix(sub, crunch |> gain(-4dB)) |> compress(threshold=-10dB, ratio=4) |> normalize(-10LUFS) |> limit(-1dB)`
+  },
+  wood_knock: {
+    cat: 'foley', label: 'Wood Knock',
+    code: `duration 0.35s\nseed 101\nmodal(320Hz, material=wood, decay=0.18s, strike=0.9) |> reverb(room=0.25, mix=0.15) |> normalize(-13LUFS) |> limit(-1dB)`
+  },
+  glass_clink: {
+    cat: 'foley', label: 'Glass Clink',
+    code: `duration 0.75s\nseed 202\nmodal(1680Hz, material=glass, decay=0.6s, strike=0.85) |> reverb(room=0.45, mix=0.28) |> normalize(-14LUFS) |> limit(-1dB)`
+  },
+  metal_clang: {
+    cat: 'foley', label: 'Anvil Clang',
+    code: `duration 1.1s\nseed 303\nmodal(480Hz, material=metal, decay=0.95s, strike=0.95) |> drive(1.6) |> reverb(room=0.55, mix=0.3) |> normalize(-12LUFS) |> limit(-1dB)`
+  },
+  marimba_hit: {
+    cat: 'foley', label: 'Marimba Note',
+    code: `duration 0.65s\nseed 404\nmodal(D5, material=marimba, decay=0.5s, strike=0.65) |> reverb(room=0.35, mix=0.22) |> normalize(-14LUFS) |> limit(-1dB)`
+  },
+  ui_confirm: {
+    cat: 'ui', label: 'UI Confirm',
+    code: `duration 0.38s\nseed 505\nlet a = sine(E5) |> env(4ms, 90ms, 0, 40ms)\nlet b = at(75ms, bell(B5) |> gain(-2dB))\nmix(a, b) |> reverb(room=0.35, mix=0.2) |> normalize(-14LUFS) |> limit(-1dB)`
+  },
+  laser: {
+    cat: 'sfx', label: 'Laser Shot',
+    code: `duration 0.32s\nseed 606\nchirp(1900Hz, 140Hz, curve=exp) |> drive(2.8) |> hpf(120Hz) |> env(1ms, 180ms, 0, 80ms) |> normalize(-11LUFS) |> limit(-1dB)`
+  },
+  portal: {
+    cat: 'sfx', label: 'Warp Portal',
+    code: `duration 1.4s\nseed 707\npad("Dm9", detune=18, voices=4) |> ladder(cutoff=arc(260Hz, 3400Hz, 300Hz), res=0.55) |> chorus(rate=1.2Hz, depth=7ms, mix=0.45) |> reverb(room=0.75, mix=0.38) |> normalize(-13LUFS) |> limit(-1dB)`
+  },
+  bgm_loop: {
+    cat: 'music', label: 'Synthwave Loop',
+    code: `bpm 124\nduration 4b\nseed 909\nlet k = pattern("x...x...x...x...", kick(freq=54Hz, punch=0.85), step=0.25b)\nlet h = pattern("..x...x...x...x.", hat(decay=0.05s) |> gain(-9dB), step=0.25b)\nlet bass = seq("A1 A1 C2 A1 G1 G1 E1 G1", step=0.5b, synth=saw, gate=0.75) |> ladder(cutoff=lfo(0.5Hz, 260Hz, 1200Hz), res=0.35) |> gain(-5dB)\nlet arp = seq("A4 C5 E5 G5 A5 G5 E5 C5", step=0.5b, synth=pluck, gate=0.6) |> delay(time=242ms, feedback=0.3, mix=0.25, pingpong=true) |> gain(-8dB)\nmix(k, h, bass, arp) |> compress(threshold=-14dB, ratio=3, makeup=2dB) |> seamless(25ms) |> normalize(-14LUFS) |> limit(-1dB)`
+  }
+};
+
+const padIds = ['wood_knock', 'glass_clink', 'metal_clang', 'marimba_hit', 'ui_confirm', 'laser', 'portal', 'combo'];
+let audioCtx = null;
+let sona = null;
+const bank = new Map(); // id -> { audioBuffer, meta }
+let bgmNode = null;
+let bgmOn = false;
+
+function ensureAudio() {
+  if (!audioCtx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    audioCtx = new AC();
+  }
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  return audioCtx;
+}
+
+function base64ToArrayBuffer(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes.buffer;
+}
+
+async function synthPatch(id) {
+  if (bank.has(id)) return bank.get(id);
+  const p = PATCHES[id];
+  const res = sona.render({ code: p.code, include_png: false, title: id });
+  if (!res.ok) throw new Error(res.error);
+  const ctx = ensureAudio();
+  const audioBuffer = await ctx.decodeAudioData(base64ToArrayBuffer(res.wav_base64));
+  const entry = {
+    audioBuffer,
+    renderMs: res.render_ms,
+    analysis: res.analysis,
+    code: p.code,
+    label: p.label,
+    cat: p.cat,
+  };
+  bank.set(id, entry);
+  document.getElementById('sfxCount').textContent = String(bank.size);
+  return entry;
+}
+
+function inspectPatch(id, entry) {
+  document.getElementById('inspTitle').textContent = `${entry.label.toUpperCase()} (${id}.sona)`;
+  document.getElementById('inspCode').textContent = entry.code;
+  document.getElementById('mTime').textContent = `${entry.renderMs.toFixed(1)} ms`;
+  document.getElementById('mLufs').textContent = `${entry.analysis.integrated_lufs.toFixed(1)} LUFS`;
+  document.getElementById('mCent').textContent = `${Math.round(entry.analysis.spectral_centroid_hz)} Hz`;
+  const encoded = btoa(unescape(encodeURIComponent(entry.code)));
+  document.getElementById('openStudioLink').href = `./index.html#patch=${encoded}`;
+}
+
+function pushFeed(id, entry) {
+  const feed = document.getElementById('feed');
+  const el = document.createElement('div');
+  el.className = 'feed-item';
+  el.innerHTML = `<span class="feed-id">${id}</span><span class="feed-info">${entry.renderMs.toFixed(1)}ms • ${entry.analysis.integrated_lufs.toFixed(1)} LUFS</span>`;
+  el.onclick = () => playSfx(id);
+  feed.prepend(el);
+  while (feed.children.length > 18) feed.removeChild(feed.lastChild);
+}
+
+async function playSfx(id, rate = 1.0, vol = 0.85) {
+  if (!sona) return;
+  const ctx = ensureAudio();
+  const entry = await synthPatch(id);
+  const src = ctx.createBufferSource();
+  src.buffer = entry.audioBuffer;
+  src.playbackRate.value = rate;
+  const gain = ctx.createGain();
+  gain.gain.value = vol;
+  src.connect(gain).connect(ctx.destination);
+  src.start();
+  inspectPatch(id, entry);
+  pushFeed(id, entry);
+  const padEl = document.querySelector(`[data-pad="${id}"]`);
+  if (padEl) {
+    padEl.classList.add('hit');
+    setTimeout(() => padEl.classList.remove('hit'), 150);
+  }
+}
+
+// Build soundboard pads
+const padGrid = document.getElementById('padGrid');
+for (const id of padIds) {
+  const p = PATCHES[id];
+  const btn = document.createElement('button');
+  btn.className = 'pad';
+  btn.dataset.pad = id;
+  btn.innerHTML = `<span class="pad-cat">${p.cat}</span><span class="pad-name">${p.label}</span><span class="pad-meta">${id}.sona</span>`;
+  btn.onclick = () => playSfx(id);
+  padGrid.appendChild(btn);
+}
+
+// BGM Toggle
+const bgmBtn = document.getElementById('bgmBtn');
+bgmBtn.onclick = async () => {
+  if (!sona) return;
+  const ctx = ensureAudio();
+  if (bgmOn && bgmNode) {
+    bgmNode.stop();
+    bgmNode = null;
+    bgmOn = false;
+    bgmBtn.textContent = '♫ Synth Loop: OFF';
+    bgmBtn.classList.remove('active');
+    return;
+  }
+  bgmBtn.textContent = '♫ Synthesizing...';
+  const entry = await synthPatch('bgm_loop');
+  inspectPatch('bgm_loop', entry);
+  const src = ctx.createBufferSource();
+  src.buffer = entry.audioBuffer;
+  src.loop = true;
+  const gain = ctx.createGain();
+  gain.gain.value = 0.42;
+  src.connect(gain).connect(ctx.destination);
+  src.start();
+  bgmNode = src;
+  bgmOn = true;
+  bgmBtn.textContent = '♫ Synth Loop: ON';
+  bgmBtn.classList.add('active');
+};
+
+// Boot WASM
+(async () => {
+  try {
+    const t0 = performance.now();
+    sona = await loadSona('./sona.wasm');
+    const kb = (sona.wasmBytes / 1024).toFixed(1);
+    document.getElementById('wasmPill').textContent = `sona v${sona.version()} • ${kb} KB WASM`;
+    document.getElementById('bootStatus').textContent =
+      `Ready in ${(performance.now() - t0).toFixed(0)}ms — 0 KB external audio. Click Start or any pad to synthesize live!`;
+  } catch (err) {
+    document.getElementById('bootStatus').textContent = `WASM Error: ${err.message}`;
+  }
+})();
+
+// --- Playable Arcade Micro-Game: NEON PULSE ---
+const canvas = document.getElementById('game');
+const g = canvas.getContext('2d');
+const GROUND_Y = 248;
+
+const state = {
+  running: false,
+  gameOver: false,
+  t: 0,
+  speed: 320,
+  score: 0,
+  best: 0,
+  combo: 1,
+  player: { x: 110, y: GROUND_Y, vy: 0, jumps: 0, dashTimer: 0, invuln: 0 },
+  obstacles: [],
+  crystals: [],
+  particles: [],
+  spawnObs: 1.0,
+  spawnCry: 0.6,
+};
+
+function resetGame() {
+  state.running = true;
+  state.gameOver = false;
+  state.t = 0;
+  state.speed = 330;
+  state.score = 0;
+  state.combo = 1;
+  state.player = { x: 110, y: GROUND_Y, vy: 0, jumps: 0, dashTimer: 0, invuln: 0 };
+  state.obstacles = [];
+  state.crystals = [];
+  state.particles = [];
+  state.spawnObs = 1.1;
+  state.spawnCry = 0.5;
+  updateHud();
+  playSfx('ui_confirm');
+}
+
+function updateHud() {
+  document.getElementById('scoreVal').textContent = Math.floor(state.score);
+  document.getElementById('comboVal').textContent = `x${state.combo}`;
+  document.getElementById('bestVal').textContent = Math.floor(state.best);
+}
+
+function burst(x, y, color, n = 12) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const sp = 70 + Math.random() * 210;
+    state.particles.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 0.35 + Math.random() * 0.25, color });
+  }
+}
+
+function doJump() {
+  if (!state.running || state.gameOver) { resetGame(); return; }
+  if (state.player.jumps < 2) {
+    state.player.vy = state.player.jumps === 0 ? -520 : -460;
+    state.player.jumps++;
+    burst(state.player.x, state.player.y, '#38e0c4', 8);
+    playSfx('jump', state.player.jumps === 1 ? 1.0 : 1.25);
+  }
+}
+
+function doDash() {
+  if (!state.running || state.gameOver) return;
+  if (state.player.dashTimer <= 0) {
+    state.player.dashTimer = 0.22;
+    state.player.invuln = 0.26;
+    state.player.vy = 0;
+    burst(state.player.x, state.player.y - 16, '#a86cff', 14);
+    playSfx('dash');
+  }
+}
+
+document.getElementById('startBtn').onclick = () => resetGame();
+canvas.addEventListener('pointerdown', (e) => {
+  if (e.button === 2) doDash(); else doJump();
+});
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') { e.preventDefault(); doJump(); }
+  if (e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.code === 'KeyD') { e.preventDefault(); doDash(); }
+  if (e.code === 'KeyR') resetGame();
+});
+
+let lastTs = performance.now();
+function loop(ts) {
+  const dt = Math.min(0.05, (ts - lastTs) / 1000);
+  lastTs = ts;
+
+  if (state.running && !state.gameOver) {
+    state.t += dt;
+    state.speed = Math.min(620, 330 + state.t * 9);
+    const mult = state.player.dashTimer > 0 ? 1.75 : 1.0;
+    state.score += dt * 18 * state.combo;
+
+    if (state.player.dashTimer > 0) state.player.dashTimer -= dt;
+    if (state.player.invuln > 0) state.player.invuln -= dt;
+
+    if (state.player.dashTimer <= 0) {
+      state.player.vy += 1450 * dt;
+      state.player.y += state.player.vy * dt;
+    }
+    if (state.player.y >= GROUND_Y) {
+      state.player.y = GROUND_Y;
+      state.player.vy = 0;
+      state.player.jumps = 0;
+    }
+
+    state.spawnObs -= dt;
+    if (state.spawnObs <= 0) {
+      const h = 28 + Math.random() * 34;
+      state.obstacles.push({ x: canvas.width + 30, w: 24, h });
+      state.spawnObs = Math.max(0.65, 1.45 - state.t * 0.015) + Math.random() * 0.45;
+    }
+
+    state.spawnCry -= dt;
+    if (state.spawnCry <= 0) {
+      state.crystals.push({ x: canvas.width + 30, y: GROUND_Y - 35 - Math.random() * 115, r: 10 });
+      state.spawnCry = 0.55 + Math.random() * 0.65;
+    }
+
+    const px = state.player.x, py = state.player.y - 16;
+    for (let i = state.crystals.length - 1; i >= 0; i--) {
+      const c = state.crystals[i];
+      c.x -= state.speed * mult * dt;
+      if (Math.hypot(c.x - px, c.y - py) < 26) {
+        state.crystals.splice(i, 1);
+        state.score += 50 * state.combo;
+        state.combo = Math.min(8, state.combo + 1);
+        burst(c.x, c.y, '#f5b642', 14);
+        if (state.combo % 4 === 0) playSfx('combo');
+        else playSfx('crystal', 0.92 + state.combo * 0.06);
+      } else if (c.x < -30) {
+        state.crystals.splice(i, 1);
+        state.combo = 1;
+      }
+    }
+
+    for (let i = state.obstacles.length - 1; i >= 0; i--) {
+      const o = state.obstacles[i];
+      o.x -= state.speed * mult * dt;
+      if (
+        state.player.invuln <= 0 &&
+        px + 12 > o.x && px - 12 < o.x + o.w &&
+        state.player.y > GROUND_Y - o.h + 4
+      ) {
+        state.gameOver = true;
+        state.best = Math.max(state.best, state.score);
+        burst(px, py, '#ff5c77', 26);
+        playSfx('hit');
+      }
+      if (o.x < -40) state.obstacles.splice(i, 1);
+    }
+
+    if (state.score > state.best) state.best = state.score;
+    updateHud();
+  }
+
+  for (let i = state.particles.length - 1; i >= 0; i--) {
+    const p = state.particles[i];
+    p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt;
+    if (p.life <= 0) state.particles.splice(i, 1);
+  }
+
+  // Render frame
+  g.fillStyle = '#06080f';
+  g.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Subtle synth grid
+  g.strokeStyle = 'rgba(56, 224, 196, 0.07)';
+  g.lineWidth = 1;
+  const gridOffset = (state.t * 160) % 48;
+  for (let x = -gridOffset; x < canvas.width; x += 48) {
+    g.beginPath(); g.moveTo(x, 0); g.lineTo(x, GROUND_Y); g.stroke();
+  }
+  for (let y = 48; y < GROUND_Y; y += 48) {
+    g.beginPath(); g.moveTo(0, y); g.lineTo(canvas.width, y); g.stroke();
+  }
+
+  // Ground neon rail
+  g.strokeStyle = '#38e0c4';
+  g.lineWidth = 2;
+  g.beginPath(); g.moveTo(0, GROUND_Y); g.lineTo(canvas.width, GROUND_Y); g.stroke();
+
+  // Crystals
+  for (const c of state.crystals) {
+    g.save();
+    g.translate(c.x, c.y);
+    g.rotate(state.t * 3.5);
+    g.fillStyle = '#f5b642';
+    g.shadowColor = '#f5b642';
+    g.shadowBlur = 12;
+    g.fillRect(-7, -7, 14, 14);
+    g.restore();
+  }
+
+  // Obstacles
+  for (const o of state.obstacles) {
+    g.fillStyle = '#ff5c77';
+    g.shadowColor = '#ff5c77';
+    g.shadowBlur = 14;
+    g.fillRect(o.x, GROUND_Y - o.h, o.w, o.h);
+    g.shadowBlur = 0;
+  }
+
+  // Player
+  g.save();
+  const dashing = state.player.dashTimer > 0;
+  g.fillStyle = dashing ? '#a86cff' : '#38e0c4';
+  g.shadowColor = dashing ? '#a86cff' : '#38e0c4';
+  g.shadowBlur = 18;
+  g.fillRect(state.player.x - 14, state.player.y - 30, 28, 30);
+  g.restore();
+
+  // Particles
+  for (const p of state.particles) {
+    g.globalAlpha = Math.max(0, p.life * 2);
+    g.fillStyle = p.color;
+    g.fillRect(p.x - 2, p.y - 2, 4, 4);
+  }
+  g.globalAlpha = 1;
+
+  if (!state.running || state.gameOver) {
+    g.fillStyle = 'rgba(6, 8, 15, 0.65)';
+    g.fillRect(0, 0, canvas.width, canvas.height);
+    g.fillStyle = '#e8eef8';
+    g.font = 'bold 20px monospace';
+    g.textAlign = 'center';
+    g.fillText(state.gameOver ? 'BARRIER HIT — PRESS SPACE OR CLICK TO RETRY' : 'PRESS SPACE OR CLICK TO PLAY NEON PULSE', canvas.width / 2, 138);
+    g.fillStyle = '#8695b0';
+    g.font = '13px monospace';
+    g.fillText('Every jump, crystal, dash, impact & synth loop is synthesized live by sona.wasm (0 KB audio files)', canvas.width / 2, 168);
+  }
+
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

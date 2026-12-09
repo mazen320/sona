@@ -82,10 +82,13 @@ pub fn decode_wav(bytes: &[u8]) -> Result<AudioBuffer, String> {
             bytes[pos + 7],
         ]) as usize;
         pos += 8;
-        if pos + size > bytes.len() {
+        let end = pos
+            .checked_add(size)
+            .ok_or_else(|| "WAV chunk size overflow".to_string())?;
+        if end > bytes.len() {
             return Err("Truncated WAV chunk".to_string());
         }
-        let chunk = &bytes[pos..pos + size];
+        let chunk = &bytes[pos..end];
         if id == b"fmt " {
             if chunk.len() < 16 {
                 return Err("Invalid fmt chunk".to_string());
@@ -97,7 +100,7 @@ pub fn decode_wav(bytes: &[u8]) -> Result<AudioBuffer, String> {
         } else if id == b"data" {
             data_slice = Some(chunk);
         }
-        pos += size + (size & 1); // word align
+        pos = end.saturating_add(size & 1); // word align
     }
 
     let data = data_slice.ok_or_else(|| "WAV missing data chunk".to_string())?;

@@ -1,5 +1,5 @@
 //! Pure-Rust Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio.
-//! Exposes `sona_render`, `sona_inspect`, `sona_presets`, `sona_validate`, `sona_dsl_reference`.
+//! Exposes `sona_render`, `sona_inspect`, `sona_compare`, `sona_presets`, `sona_validate`, `sona_dsl_reference`.
 
 use std::fs;
 use std::io::{self, BufRead, Write};
@@ -137,6 +137,7 @@ fn call_tool(name: &str, args: &Json) -> Json {
     match name {
         "sona_render" => tool_render(args),
         "sona_inspect" => tool_inspect(args),
+        "sona_compare" => tool_compare(args),
         "sona_presets" => tool_presets(args),
         "sona_validate" => tool_validate(args),
         "sona_dsl_reference" => tool_text(dsl::dsl_reference(), false),
@@ -292,6 +293,60 @@ fn tool_inspect(args: &Json) -> Json {
     Json::obj([("content", Json::Array(content)), ("isError", Json::Bool(false))])
 }
 
+fn tool_compare(args: &Json) -> Json {
+    let ref_buf = if let Some(ref_path) = args.get("reference_wav").and_then(|v| v.as_str()) {
+        let bytes = match fs::read(ref_path) {
+            Ok(b) => b,
+            Err(e) => return tool_text(&format!("Could not read reference '{}': {}", ref_path, e), true),
+        };
+        match wav::decode_wav(&bytes) {
+            Ok(b) => b,
+            Err(e) => return tool_text(&format!("Reference WAV decode error: {}", e), true),
+        }
+    } else if let Some(preset_name) = args.get("reference_preset").and_then(|v| v.as_str()) {
+        let preset = match find_preset(preset_name) {
+            Some(p) => p,
+            None => return tool_text(&format!("Unknown reference preset '{}'", preset_name), true),
+        };
+        match dsl::render_source(preset.code, &RenderOptions::default()) {
+            Ok(b) => b,
+            Err(e) => return tool_text(&format!("Reference render error: {}", e), true),
+        }
+    } else {
+        return tool_text("Provide 'reference_wav' or 'reference_preset'", true);
+    };
+
+    let cand_buf = if let Some(cand_path) = args.get("candidate_wav").and_then(|v| v.as_str()) {
+        let bytes = match fs::read(cand_path) {
+            Ok(b) => b,
+            Err(e) => return tool_text(&format!("Could not read candidate '{}': {}", cand_path, e), true),
+        };
+        match wav::decode_wav(&bytes) {
+            Ok(b) => b,
+            Err(e) => return tool_text(&format!("Candidate WAV decode error: {}", e), true),
+        }
+    } else if let Some(code) = args.get("code").and_then(|v| v.as_str()) {
+        match dsl::render_source(code, &RenderOptions::default()) {
+            Ok(b) => b,
+            Err(e) => return tool_text(&format!("Candidate compile/render error: {}", e), true),
+        }
+    } else if let Some(preset_name) = args.get("candidate_preset").and_then(|v| v.as_str()) {
+        let preset = match find_preset(preset_name) {
+            Some(p) => p,
+            None => return tool_text(&format!("Unknown candidate preset '{}'", preset_name), true),
+        };
+        match dsl::render_source(preset.code, &RenderOptions::default()) {
+            Ok(b) => b,
+            Err(e) => return tool_text(&format!("Candidate render error: {}", e), true),
+        }
+    } else {
+        return tool_text("Provide 'candidate_wav', 'code', or 'candidate_preset'", true);
+    };
+
+    let report = analysis::compare(&ref_buf, &cand_buf);
+    tool_text(&report.to_json().to_pretty_string(), false)
+}
+
 fn tool_presets(args: &Json) -> Json {
     if let Some(name) = args.get("name").and_then(|v| v.as_str()) {
         return match find_preset(name) {
@@ -415,6 +470,29 @@ fn tools_schema() -> Json {
                             ("wav_path", Json::obj([("type", Json::str("string")), ("description", Json::str("Path to WAV file"))])),
                             ("output_png", Json::obj([("type", Json::str("string")), ("description", Json::str("Optional path to save proof PNG"))])),
                             ("include_proof_image", Json::obj([("type", Json::str("boolean")), ("description", Json::str("Return inline PNG spectrogram (default true)"))])),
+                        ]),
+                    ),
+                ]),
+            ),
+        ]),
+        Json::obj([
+            ("name", Json::str("sona_compare")),
+            (
+                "description",
+                Json::str("Compare a candidate WAV or .sona script against a reference WAV or preset. Returns perceptual spectral similarity (0-100%), envelope similarity, LUFS/peak/centroid/duration deltas, and actionable DSP tuning hints."),
+            ),
+            (
+                "inputSchema",
+                Json::obj([
+                    ("type", Json::str("object")),
+                    (
+                        "properties",
+                        Json::obj([
+                            ("reference_wav", Json::obj([("type", Json::str("string")), ("description", Json::str("Path to reference WAV file"))])),
+                            ("reference_preset", Json::obj([("type", Json::str("string")), ("description", Json::str("Optional built-in preset name as reference"))])),
+                            ("candidate_wav", Json::obj([("type", Json::str("string")), ("description", Json::str("Path to candidate WAV file"))])),
+                            ("code", Json::obj([("type", Json::str("string")), ("description", Json::str("Optional inline .sona script rendered as candidate"))])),
+                            ("candidate_preset", Json::obj([("type", Json::str("string")), ("description", Json::str("Optional built-in preset name as candidate"))])),
                         ]),
                     ),
                 ]),

@@ -3,15 +3,22 @@
 use crate::dsl::ast::{Arg, BinOp, Directive, Expr, Program, Span, Stmt, Unit};
 use crate::dsl::lexer::{Token, TokenKind, tokenize};
 
+const MAX_PARSE_DEPTH: usize = 64;
+
 pub fn parse(src: &str) -> Result<Program, String> {
     let tokens = tokenize(src)?;
-    let mut p = Parser { tokens, pos: 0 };
+    let mut p = Parser {
+        tokens,
+        pos: 0,
+        depth: 0,
+    };
     p.parse_program()
 }
 
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
+    depth: usize,
 }
 
 impl Parser {
@@ -121,7 +128,18 @@ impl Parser {
     }
 
     fn parse_expr(&mut self) -> Result<Expr, String> {
-        self.parse_pipe()
+        if self.depth >= MAX_PARSE_DEPTH {
+            return Err(format!(
+                "Line {}, col {}: expression nesting exceeded maximum depth ({})",
+                self.cur().span.line,
+                self.cur().span.col,
+                MAX_PARSE_DEPTH
+            ));
+        }
+        self.depth += 1;
+        let res = self.parse_pipe();
+        self.depth -= 1;
+        res
     }
 
     fn parse_pipe(&mut self) -> Result<Expr, String> {

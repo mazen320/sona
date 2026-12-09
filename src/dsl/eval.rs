@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use crate::dsp::{
-    AudioBuffer, DEFAULT_SAMPLE_RATE, LfoShape, ModCurve, Rng, db_to_linear,
+    AudioBuffer, DEFAULT_SAMPLE_RATE, LfoShape, MAX_BUFFER_FRAMES, ModCurve, Rng, db_to_linear,
     effects::{self, FilterMode},
     generators::{self, NoiseColor},
     parse_chord_hz, parse_note_hz,
@@ -710,7 +710,14 @@ fn eval_call(ctx: &mut EvalContext, name: &str, ea: &EvalArgs, span: Span) -> Re
                 )
             })?;
             let sig = ctx.to_audio(sig_v.clone(), *sig_sp)?;
-            let mut out = AudioBuffer::silence(sr, offset_frames + sig.len());
+            let total = offset_frames.saturating_add(sig.len());
+            if total > MAX_BUFFER_FRAMES {
+                return Err(format!(
+                    "Line {}, col {}: at() offset exceeds maximum safe buffer length ({} frames)",
+                    span.line, span.col, MAX_BUFFER_FRAMES
+                ));
+            }
+            let mut out = AudioBuffer::silence(sr, total);
             out.mix_at(&sig, offset_frames, 1.0);
             Ok(Value::Audio(out))
         }
@@ -734,7 +741,15 @@ fn eval_call(ctx: &mut EvalContext, name: &str, ea: &EvalArgs, span: Span) -> Re
             })?;
             let sig = ctx.to_audio(sig_v.clone(), *sig_sp)?;
             let step_frames = (interval_sec * sr as f64).round() as usize;
-            let total = (count.saturating_sub(1)) * step_frames + sig.len();
+            let total = (count.saturating_sub(1))
+                .saturating_mul(step_frames)
+                .saturating_add(sig.len());
+            if total > MAX_BUFFER_FRAMES {
+                return Err(format!(
+                    "Line {}, col {}: repeat() total length exceeds maximum safe buffer ({} frames)",
+                    span.line, span.col, MAX_BUFFER_FRAMES
+                ));
+            }
             let mut out = AudioBuffer::silence(sr, total);
             for k in 0..count {
                 out.mix_at(&sig, k * step_frames, 1.0);
@@ -811,7 +826,16 @@ fn eval_seq(ctx: &mut EvalContext, ea: &EvalArgs, span: Span) -> Result<Value, S
     let sr = ctx.sample_rate;
     let step_frames = (step_sec * sr as f64).round() as usize;
     let note_frames = ((step_sec * gate * sr as f64).round() as usize).max(64);
-    let total_frames = tokens.len() * step_frames + note_frames;
+    let total_frames = tokens
+        .len()
+        .saturating_mul(step_frames)
+        .saturating_add(note_frames);
+    if total_frames > MAX_BUFFER_FRAMES {
+        return Err(format!(
+            "Line {}, col {}: seq() exceeds maximum safe buffer length ({} frames)",
+            span.line, span.col, MAX_BUFFER_FRAMES
+        ));
+    }
     let mut out = AudioBuffer::silence(sr, total_frames);
 
     for (idx, tok) in tokens.iter().enumerate() {
@@ -896,7 +920,16 @@ fn eval_pattern(ctx: &EvalContext, ea: &EvalArgs, span: Span) -> Result<Value, S
     let chars: Vec<char> = steps.chars().filter(|c| !c.is_whitespace() && *c != '|').collect();
     let sr = ctx.sample_rate;
     let step_frames = (step_sec * sr as f64).round() as usize;
-    let total = chars.len() * step_frames + sound.len();
+    let total = chars
+        .len()
+        .saturating_mul(step_frames)
+        .saturating_add(sound.len());
+    if total > MAX_BUFFER_FRAMES {
+        return Err(format!(
+            "Line {}, col {}: pattern() exceeds maximum safe buffer length ({} frames)",
+            span.line, span.col, MAX_BUFFER_FRAMES
+        ));
+    }
     let mut out = AudioBuffer::silence(sr, total);
 
     for (i, ch) in chars.iter().enumerate() {
@@ -1211,7 +1244,14 @@ fn eval_stage(
             let times = match ea.get(0, &["times", "count"]) {
                 Some((v, sp)) => ctx.to_num(v, *sp)?.0.round() as usize,
                 None => 2,
-            };
+            }
+            .clamp(1, 32);
+            if buf.len().saturating_mul(times) > MAX_BUFFER_FRAMES {
+                return Err(format!(
+                    "Line {}, col {}: loop({}) exceeds maximum safe buffer length ({} frames)",
+                    span.line, span.col, times, MAX_BUFFER_FRAMES
+                ));
+            }
             effects::repeat_loop(&mut buf, times);
             Ok(buf)
         }

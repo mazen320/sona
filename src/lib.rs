@@ -8,6 +8,8 @@ pub mod dsp;
 pub mod json;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod mcp;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod pack;
 pub mod png;
 pub mod presets;
 #[cfg(not(target_arch = "wasm32"))]

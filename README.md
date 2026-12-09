@@ -1,11 +1,11 @@
 # sona
 
-**A 572 KB pure-Rust procedural audio, SFX & music synthesis engine built for AI agents.**
+**A 495 KB pure-Rust procedural audio, SFX & music synthesis engine built for AI agents.**
 
 Zero external crates. Zero Python. Zero ffmpeg. Zero GPU. Zero cloud APIs.  
-Write a few lines of Unix-pipe `.sona` audio code and render studio-mastered stereo WAVs in milliseconds — complete with **ITU-R BS.1770 LUFS loudness telemetry**, **automated QA verdicts**, and **pure-Rust spectrogram + waveform PNG visual proofs** so coding agents can *see* and iterate on their own sound design.
+Write a few lines of Unix-pipe `.sona` audio code and render studio-mastered stereo WAVs in milliseconds — complete with **ITU-R BS.1770 LUFS loudness telemetry**, **perceptual reference-matching (`sona compare`)**, **automated QA verdicts**, **QA-gated TypeScript & GDScript asset packs (`sona pack`)**, and **pure-Rust spectrogram + waveform PNG visual proofs** so coding agents can *see* and iterate on their own sound design.
 
-Ships as a single **572 KB** safe-Rust binary (`#![forbid(unsafe_code)]`) with **CLI**, **MCP server**, **Agent Skill (`SKILL.md`)**, an **embedded interactive Web Studio**, and a **227 KB zero-dependency WebAssembly build (`web/sona.wasm`)** for zero-install browser playgrounds.
+Ships as a single **495 KB** safe-Rust binary (`#![forbid(unsafe_code)]`) with **CLI**, **MCP server**, **Agent Skill (`SKILL.md`)**, an **embedded interactive Web Studio**, a **247 KB zero-dependency WebAssembly build (`web/sona.wasm`)**, and a **Zero-Asset Playable Browser Demo (`web/demo.html`)** with 0 KB of audio files.
 
 ![sona Web Studio](docs/studio_preview.png)
 
@@ -34,13 +34,13 @@ Coding agents build entire web apps, games, prototypes, and video pipelines — 
 
 ```bash
 cargo build --release
-# Binary: target/release/sona (~572 KB stripped)
+# Binary: target/release/sona (~495 KB stripped)
 ```
 
-### Render a preset or custom `.sona` script
+### Render, Compare, Inspect & Pack `.sona` Assets
 
 ```bash
-# List all 16 built-in studio presets (UI, Game/Foley, Music, Ambient)
+# List all 20 built-in studio presets (UI, Game/Foley, Music, Ambient)
 sona presets
 
 # Render a UI confirmation chime + spectrogram visual proof + QA JSON
@@ -49,8 +49,11 @@ sona render --preset ui-confirm -o confirm.wav --png confirm.png --json
 # Render inline .sona code
 sona render -e 'bell(E6) |> reverb(room=0.45, mix=0.28) |> normalize(-14LUFS) |> limit(-1dB)' -o chime.wav
 
-# Batch-compile a folder of .sona assets for a game/app build pipeline (writes manifest.json)
-sona batch ./examples -o ./dist-audio --png
+# Compare a candidate WAV against a reference WAV (perceptual spectral + envelope similarity + DSP hints)
+sona compare reference.wav candidate.wav --json
+
+# QA-gated asset pack build + zero-dep typed TypeScript Web Audio player & Godot 4 GDScript bindings
+sona pack ./examples -o ./dist-audio --ts ./src/audio.ts --gd ./audio_pack.gd --strict
 
 # Inspect any existing WAV file on disk
 sona inspect ./confirm.wav --png inspect.png --json
@@ -63,11 +66,11 @@ sona studio --port 4410
 # Open http://127.0.0.1:4410/
 ```
 
-No Node, npm, or build step required — the entire dark studio UI (16 presets, live `.sona` editor, scrubbable stereo waveform, real-time Web Audio FFT analyzer, acoustic QA telemetry, and one-click WAV/PNG export) is embedded directly inside the single binary.
+No Node, npm, or build step required — the entire dark studio UI (20 presets, live `.sona` editor, scrubbable stereo waveform, real-time Web Audio FFT analyzer, acoustic QA telemetry, and one-click WAV/PNG export) is embedded directly inside the single binary.
 
-### Zero-Install WebAssembly Playground (227 KB, 100% Client-Side)
+### Zero-Install WebAssembly Playground & Zero-Asset Demo (247 KB, 100% Client-Side)
 
-The entire `sona` engine (DSL compiler, DSP, LUFS QA, WAV, and PNG spectrogram renderer) also compiles to **`web/sona.wasm` (227 KB, zero crates, zero `wasm-bindgen`)** with URL-shareable patches (`#patch=...`) and ready-to-enable GitHub Pages CI (`.github/workflows/pages.yml`):
+The entire `sona` engine (DSL compiler, DSP, LUFS QA, WAV, and PNG spectrogram renderer) also compiles to **`web/sona.wasm` (247 KB, zero crates, zero `wasm-bindgen`)** with URL-shareable patches (`#patch=...`), a playable **Zero-Asset Arcade & Physical Foley Showcase (`web/demo.html` — 0 KB audio files)**, and GitHub Pages + cross-platform CI/Release workflows:
 
 ```bash
 # Build web/sona.wasm
@@ -110,7 +113,8 @@ Works with **Cursor**, **Claude Code**, **Codex**, **OpenCode**, and any MCP cli
 Exposed MCP tools:
 - `sona_render` — compiles `.sona` code or preset -> writes WAV/PNG + returns acoustic QA JSON **and inline base64 PNG spectrogram**
 - `sona_inspect` — analyzes any WAV file on disk + optional visual proof PNG
-- `sona_presets` — lists all 16 presets or returns full `.sona` source
+- `sona_compare` — compares a candidate WAV or inline `.sona` script against a reference WAV/preset (spectral + envelope match %, deltas, and DSP tuning hints)
+- `sona_presets` — lists all 20 presets or returns full `.sona` source
 - `sona_validate` — fast syntax + semantic dry-run validation
 - `sona_dsl_reference` — concise language & mastering cheat sheet
 
@@ -160,10 +164,12 @@ Measured on Windows 11 (x86_64, `rustc 1.94.1`, 44.1 kHz stereo):
 
 | Asset | Duration | Render Time | Real-Time Factor | Binary Size |
 |---|---:|---:|---:|---:|
-| `ui-confirm` | 0.97 s | **6.4 ms** | **151×** | **572 KB** |
-| `music-arp-synth` | 2.35 s | **17.9 ms** | **131×** | **572 KB** |
-| `examples/sci_fi_portal.sona` | 2.80 s | **33.6 ms** | **83×** | **572 KB** |
-| Full 4-track `examples/` batch + 4 PNGs | 12.71 s | **263.2 ms** | **48×** | **572 KB** |
+| `ui-confirm` | 0.97 s | **6.4 ms** | **151×** | **495 KB** |
+| `music-arp-synth` | 2.35 s | **17.9 ms** | **131×** | **495 KB** |
+| `examples/sci_fi_portal.sona` | 2.80 s | **33.6 ms** | **83×** | **495 KB** |
+| `sona pack examples --ts --gd --strict` (4 tracks) | 12.71 s | **241.1 ms** | **53×** | **495 KB** |
+| Heavy 30s @ 48 kHz polyphonic stress test | 30.00 s | **582.4 ms** | **51×** | **495 KB** |
+| WASM sustained throughput (40 full renders + PNGs) | — | **88.3 ms avg** | — | **247 KB** |
 
 ---
 
@@ -172,21 +178,23 @@ Measured on Windows 11 (x86_64, `rustc 1.94.1`, 44.1 kHz stereo):
 ```text
 src/
 ├── dsp/
-│   ├── mod.rs         # Stereo AudioBuffer, note/chord parser, SplitMix64/XorShift64* RNG
-│   ├── generators.rs  # PolyBLEP oscillators, FM, Karplus-Strong, drums, pads
-│   ├── effects.rs     # ADSR, ZDF SVF, Moog Ladder, Hadamard FDN reverb, LUFS, limiter
+│   ├── mod.rs         # Stereo AudioBuffer, ModCurve (sweep/arc/lfo), note/chord parser, RNG
+│   ├── generators.rs  # PolyBLEP oscillators, FM, Karplus-Strong, physical modal resonator, drums, pads
+│   ├── effects.rs     # ADSR, ZDF SVF, Moog Ladder, Bus Compressor, Seamless Loop, Hadamard FDN reverb, LUFS
 │   └── fft.rs         # Radix-2 Cooley-Tukey FFT & STFT magnitude frames
 ├── dsl/
 │   ├── lexer.rs       # Unit-aware tokenizer (Hz, kHz, ms, s, dB, LUFS, beats, notes)
-│   ├── parser.rs      # Recursive-descent parser with pipe |> & let bindings
-│   └── eval.rs        # AST evaluator -> AudioBuffer
-├── analysis.rs        # Acoustic telemetry, onset detection & automated QA verdict
+│   ├── parser.rs      # Depth-guarded recursive-descent parser with pipe |> & let bindings
+│   └── eval.rs        # Memory-bounded AST evaluator -> AudioBuffer
+├── analysis.rs        # Acoustic telemetry, spectral/envelope comparison & automated QA verdict
+├── pack.rs            # QA-gated sound pack compiler + TypeScript & Godot 4 GDScript codegen
 ├── png.rs             # Pure-Rust compressed PNG + Inferno spectrogram & waveform HUD
-├── wav.rs             # 16-bit PCM & 32-bit float WAV encoder/decoder
-├── json.rs            # RFC 8259 JSON parser/serializer + Base64
-├── presets.rs         # 16 curated UI, Game, Music & Ambient .sona presets
-├── mcp.rs             # JSON-RPC 2.0 MCP stdio server (inline PNG visual proofs)
+├── wav.rs             # Overflow-safe 16-bit PCM & 32-bit float WAV encoder/decoder
+├── json.rs            # Depth-guarded RFC 8259 JSON parser/serializer + Base64
+├── presets.rs         # 20 curated UI, Game, Music & Ambient .sona presets
+├── mcp.rs             # JSON-RPC 2.0 MCP stdio server (6 tools + inline PNG visual proofs)
 └── studio_server.rs   # Pure-Rust HTTP server + embedded studio/index.html
+crates/sona-wasm/      # Zero-dep 247 KB WebAssembly target (web/index.html + web/demo.html)
 ```
 
 ---

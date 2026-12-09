@@ -195,10 +195,13 @@ fn write_escaped_string(s: &str, out: &mut String) {
     out.push('"');
 }
 
+const MAX_JSON_DEPTH: usize = 64;
+
 pub fn parse(input: &str) -> Result<Json, String> {
     let mut p = Parser {
         bytes: input.as_bytes(),
         pos: 0,
+        depth: 0,
     };
     let val = p.parse_value()?;
     p.skip_ws();
@@ -211,6 +214,7 @@ pub fn parse(input: &str) -> Result<Json, String> {
 struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
+    depth: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -233,8 +237,24 @@ impl<'a> Parser<'a> {
             .peek()
             .ok_or_else(|| "Unexpected end of JSON input".to_string())?;
         match b {
-            b'{' => self.parse_object(),
-            b'[' => self.parse_array(),
+            b'{' => {
+                if self.depth >= MAX_JSON_DEPTH {
+                    return Err("JSON nesting depth exceeded maximum (64)".to_string());
+                }
+                self.depth += 1;
+                let res = self.parse_object();
+                self.depth -= 1;
+                res
+            }
+            b'[' => {
+                if self.depth >= MAX_JSON_DEPTH {
+                    return Err("JSON nesting depth exceeded maximum (64)".to_string());
+                }
+                self.depth += 1;
+                let res = self.parse_array();
+                self.depth -= 1;
+                res
+            }
             b'"' => self.parse_string().map(Json::String),
             b't' => self.parse_literal(b"true", Json::Bool(true)),
             b'f' => self.parse_literal(b"false", Json::Bool(false)),

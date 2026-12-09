@@ -211,7 +211,7 @@ fn test_mcp_protocol_initialize_list_and_render() {
         Some(json::Json::Array(a)) => a,
         _ => panic!("expected tools array"),
     };
-    assert_eq!(tool_arr.len(), 5);
+    assert_eq!(tool_arr.len(), 6);
 
     // 3. tools/call sona_render with inline PNG proof
     let render = mcp::handle_jsonrpc_line(
@@ -262,4 +262,87 @@ fn test_all_example_scripts_pass_qa() {
             path, report.notes
         );
     }
+}
+
+#[test]
+fn test_compare_identical_and_different_sounds() {
+    let kick = dsl::render_source("duration 0.5s; kick(freq=55Hz) |> limit(-1dB)", &RenderOptions::default()).unwrap();
+    let bell = dsl::render_source("duration 0.5s; bell(E6) |> limit(-1dB)", &RenderOptions::default()).unwrap();
+
+    let self_cmp = analysis::compare(&kick, &kick);
+    assert!(self_cmp.overall_match_pct > 99.9, "self match was {}", self_cmp.overall_match_pct);
+    assert!(self_cmp.delta_lufs.abs() < 0.01);
+
+    let diff_cmp = analysis::compare(&kick, &bell);
+    assert!(
+        diff_cmp.spectral_similarity_pct < 70.0,
+        "kick vs high bell should differ spectrally: {}",
+        diff_cmp.spectral_similarity_pct
+    );
+    assert!(diff_cmp.delta_centroid_hz > 1000.0);
+    assert!(!diff_cmp.hints.is_empty());
+
+    // MCP sona_compare using reference_preset + inline code
+    let resp = mcp::handle_jsonrpc_line(
+        r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"sona_compare","arguments":{"reference_preset":"ui-confirm","code":"duration 0.35s; bell(C6) |> limit(-1dB)"}}}"#,
+    )
+    .expect("mcp compare response");
+    assert_eq!(
+        resp.get("result").and_then(|r| r.get("isError")).and_then(|b| b.as_bool()),
+        Some(false)
+    );
+}
+
+#[test]
+fn test_pack_builds_manifest_ts_gd_and_enforces_qa_gate() {
+    let tmp = std::env::temp_dir().join(format!("sona_pack_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let out_dir = tmp.join("dist");
+    let ts_file = tmp.join("audio.ts");
+    let gd_file = tmp.join("audio.gd");
+
+    let summary = sona::pack::build_pack(&sona::pack::PackOptions {
+        input_dir: std::path::PathBuf::from("examples"),
+        out_dir: out_dir.clone(),
+        with_png: false,
+        strict: true,
+        ts_out: Some(ts_file.clone()),
+        gd_out: Some(gd_file.clone()),
+        base_url: "/sfx".to_string(),
+        sample_rate: None,
+    })
+    .expect("pack examples should pass strict QA");
+
+    assert_eq!(summary.assets.len(), 4);
+    assert_eq!(summary.failed, 0);
+    assert!(out_dir.join("manifest.json").exists());
+
+    let ts = std::fs::read_to_string(&ts_file).unwrap();
+    assert!(ts.contains("export type SonaSoundId ="));
+    assert!(ts.contains("export class SonaAudioPack"));
+    assert!(ts.contains("\"startup_chime\""));
+
+    let gd = std::fs::read_to_string(&gd_file).unwrap();
+    assert!(gd.contains("class_name SonaAudioPack"));
+    assert!(gd.contains("const STARTUP_CHIME"));
+
+    // Now test QA gate rejection on a clipping file
+    let bad_dir = tmp.join("bad_src");
+    std::fs::create_dir_all(&bad_dir).unwrap();
+    std::fs::write(bad_dir.join("clipped.sona"), "duration 0.2s; sine(440Hz) * 4.0").unwrap();
+    let err = sona::pack::build_pack(&sona::pack::PackOptions {
+        input_dir: bad_dir,
+        out_dir: tmp.join("bad_out"),
+        with_png: false,
+        strict: false,
+        ts_out: None,
+        gd_out: None,
+        base_url: "/sfx".to_string(),
+        sample_rate: None,
+    })
+    .err()
+    .expect("clipping pack should fail QA gate");
+    assert!(err.contains("QA Gate FAILED"));
+
+    let _ = std::fs::remove_dir_all(&tmp);
 }

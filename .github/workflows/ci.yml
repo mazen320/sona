@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run unit & integration tests
+        run: cargo test --locked
+      - name: Run release adversarial stress tests
+        run: cargo test --release --test stress --locked
+
+  wasm:
+    name: Build WASM & verify zero-dep bundle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Build sona-wasm
+        run: cargo build -p sona-wasm --target wasm32-unknown-unknown --release --locked
+      - name: Report binary size
+        run: ls -lh target/wasm32-unknown-unknown/release/sona_wasm.wasm

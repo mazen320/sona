@@ -414,3 +414,223 @@ fn round3(v: f64) -> f64 {
 fn round4(v: f64) -> f64 {
     (v * 10000.0).round() / 10000.0
 }
+
+#[derive(Debug, Clone)]
+pub struct CompareReport {
+    pub overall_match_pct: f64,
+    pub spectral_similarity_pct: f64,
+    pub envelope_similarity_pct: f64,
+    pub delta_lufs: f64,
+    pub delta_peak_dbfs: f64,
+    pub delta_centroid_hz: f64,
+    pub delta_duration_sec: f64,
+    pub delta_stereo_width: f64,
+    pub reference: AcousticReport,
+    pub candidate: AcousticReport,
+    pub hints: Vec<String>,
+}
+
+impl CompareReport {
+    pub fn to_json(&self) -> Json {
+        Json::obj([
+            (
+                "overall_match_pct",
+                Json::num(round1(self.overall_match_pct)),
+            ),
+            (
+                "spectral_similarity_pct",
+                Json::num(round1(self.spectral_similarity_pct)),
+            ),
+            (
+                "envelope_similarity_pct",
+                Json::num(round1(self.envelope_similarity_pct)),
+            ),
+            ("delta_lufs", Json::num(round2(self.delta_lufs))),
+            ("delta_peak_dbfs", Json::num(round2(self.delta_peak_dbfs))),
+            ("delta_centroid_hz", Json::num(round1(self.delta_centroid_hz))),
+            (
+                "delta_duration_sec",
+                Json::num(round3(self.delta_duration_sec)),
+            ),
+            (
+                "delta_stereo_width",
+                Json::num(round3(self.delta_stereo_width)),
+            ),
+            (
+                "hints",
+                Json::arr(self.hints.iter().map(|h| Json::str(h.as_str()))),
+            ),
+            ("reference", self.reference.to_json()),
+            ("candidate", self.candidate.to_json()),
+        ])
+    }
+}
+
+/// Compute a 24-band log-spaced spectral fingerprint (30 Hz..16 kHz) for timbre comparison.
+fn spectral_fingerprint(buf: &AudioBuffer) -> [f64; 24] {
+    let mut fp = [0.0f64; 24];
+    if buf.is_empty() {
+        return fp;
+    }
+    let mono = buf.mono_mix();
+    let fft_size = 2048usize;
+    let bins = fft_size / 2 + 1;
+    let window = hann_window(fft_size);
+    let hop = 1024usize;
+    let mut avg_mag = vec![0.0f64; bins];
+    let mut work = vec![Complex::default(); fft_size];
+    let mut frames = 0usize;
+    let mut pos = 0usize;
+
+    loop {
+        for i in 0..fft_size {
+            let s = mono.get(pos + i).copied().unwrap_or(0.0) as f64;
+            work[i] = Complex::new(s * window[i], 0.0);
+        }
+        fft_in_place(&mut work);
+        for b in 0..bins {
+            avg_mag[b] += work[b].mag();
+        }
+        frames += 1;
+        if pos + fft_size >= mono.len() || frames >= 256 {
+            break;
+        }
+        pos += hop;
+    }
+    if frames == 0 {
+        return fp;
+    }
+
+    let hz_per_bin = buf.sample_rate as f64 / fft_size as f64;
+    let f_min = 30.0f64;
+    let f_max = 16_000.0f64.min(buf.sample_rate as f64 * 0.48);
+    let ratio = (f_max / f_min).powf(1.0 / 24.0);
+
+    for band in 0..24 {
+        let lo = f_min * ratio.powi(band as i32);
+        let hi = lo * ratio;
+        let mut sum = 0.0;
+        let mut cnt = 0usize;
+        for (b, &m) in avg_mag.iter().enumerate().skip(1) {
+            let f = b as f64 * hz_per_bin;
+            if f >= lo && f < hi {
+                sum += m / frames as f64;
+                cnt += 1;
+            }
+        }
+        if cnt > 0 {
+            // Log compression matches human loudness perception across bands
+            fp[band] = (1.0 + sum / cnt as f64).ln();
+        }
+    }
+    fp
+}
+
+/// Compute a 32-slice normalized RMS temporal envelope profile.
+fn envelope_fingerprint(buf: &AudioBuffer) -> [f64; 32] {
+    let mut env = [0.0f64; 32];
+    let n = buf.len();
+    if n == 0 {
+        return env;
+    }
+    for (s, slot) in env.iter_mut().enumerate() {
+        let start = s * n / 32;
+        let end = ((s + 1) * n / 32).max(start + 1).min(n);
+        let mut sq = 0.0;
+        for i in start..end {
+            let m = 0.5 * (buf.left[i] as f64 + buf.right[i] as f64);
+            sq += m * m;
+        }
+        *slot = (sq / (end - start) as f64).sqrt();
+    }
+    env
+}
+
+fn cosine_sim(a: &[f64], b: &[f64]) -> f64 {
+    let mut dot = 0.0;
+    let mut na = 0.0;
+    let mut nb = 0.0;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        dot += x * y;
+        na += x * x;
+        nb += y * y;
+    }
+    if na <= 1e-18 || nb <= 1e-18 {
+        0.0
+    } else {
+        (dot / (na.sqrt() * nb.sqrt())).clamp(0.0, 1.0)
+    }
+}
+
+/// Compare a candidate audio buffer against a reference buffer (spectral + envelope similarity + coaching hints).
+pub fn compare(reference: &AudioBuffer, candidate: &AudioBuffer) -> CompareReport {
+    let ref_rep = analyze(reference);
+    let cand_rep = analyze(candidate);
+
+    let spec_sim = cosine_sim(&spectral_fingerprint(reference), &spectral_fingerprint(candidate)) * 100.0;
+    let env_sim = cosine_sim(&envelope_fingerprint(reference), &envelope_fingerprint(candidate)) * 100.0;
+    let overall = 0.65 * spec_sim + 0.35 * env_sim;
+
+    let delta_lufs = cand_rep.integrated_lufs - ref_rep.integrated_lufs;
+    let delta_peak = cand_rep.peak_dbfs - ref_rep.peak_dbfs;
+    let delta_centroid = cand_rep.spectral_centroid_hz - ref_rep.spectral_centroid_hz;
+    let delta_dur = cand_rep.duration_sec - ref_rep.duration_sec;
+    let delta_width = cand_rep.stereo_width - ref_rep.stereo_width;
+
+    let mut hints = Vec::new();
+    if delta_centroid > 350.0 {
+        hints.push(format!(
+            "Candidate is brighter than reference (+{:.0} Hz centroid): lower `lpf()` cutoff or reduce high harmonics.",
+            delta_centroid
+        ));
+    } else if delta_centroid < -350.0 {
+        hints.push(format!(
+            "Candidate is darker than reference ({:.0} Hz centroid): raise `lpf()` cutoff, brighten timbre, or add `drive()`.",
+            delta_centroid
+        ));
+    }
+    if delta_lufs.abs() > 2.5 && ref_rep.integrated_lufs > -90.0 && cand_rep.integrated_lufs > -90.0 {
+        hints.push(format!(
+            "Loudness delta is {:+.1} LUFS: target `|> normalize({:.1}LUFS)` to match reference.",
+            delta_lufs, ref_rep.integrated_lufs
+        ));
+    }
+    if delta_dur.abs() > 0.15 {
+        hints.push(format!(
+            "Duration differs by {:+.2}s (ref {:.2}s vs candidate {:.2}s): adjust `duration` directive.",
+            delta_dur, ref_rep.duration_sec, cand_rep.duration_sec
+        ));
+    }
+    if env_sim < 75.0 {
+        hints.push(format!(
+            "Temporal envelope differs ({:.1}% match): tune `env(a, d, s, r)` attack/decay shape or onset rhythm.",
+            env_sim
+        ));
+    }
+    if delta_width.abs() > 0.2 {
+        hints.push(format!(
+            "Stereo width differs by {:+.2}: adjust `width()` or `chorus()`/`reverb()` mix.",
+            delta_width
+        ));
+    }
+    if hints.is_empty() {
+        hints.push(format!(
+            "Close match ({:.1}% overall): spectral timbre {:.1}%, envelope {:.1}%.",
+            overall, spec_sim, env_sim
+        ));
+    }
+
+    CompareReport {
+        overall_match_pct: overall,
+        spectral_similarity_pct: spec_sim,
+        envelope_similarity_pct: env_sim,
+        delta_lufs,
+        delta_peak_dbfs: delta_peak,
+        delta_centroid_hz: delta_centroid,
+        delta_duration_sec: delta_dur,
+        delta_stereo_width: delta_width,
+        reference: ref_rep,
+        candidate: cand_rep,
+        hints,
+    }
+}
