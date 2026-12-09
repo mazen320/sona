@@ -17,6 +17,7 @@ pub enum TokenKind {
     LParen, // (
     RParen, // )
     Semi,   // ;
+    DotDot, // ..
     Eof,
 }
 
@@ -61,6 +62,17 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, String> {
         if b == b'|' && i + 1 < bytes.len() && bytes[i + 1] == b'>' {
             tokens.push(Token {
                 kind: TokenKind::Pipe,
+                span,
+            });
+            i += 2;
+            col += 2;
+            continue;
+        }
+
+        // Range operator ..
+        if b == b'.' && i + 1 < bytes.len() && bytes[i + 1] == b'.' {
+            tokens.push(Token {
+                kind: TokenKind::DotDot,
                 span,
             });
             i += 2;
@@ -152,7 +164,7 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, String> {
                 if c.is_ascii_digit() {
                     i += 1;
                     col += 1;
-                } else if c == b'.' && !saw_dot {
+                } else if c == b'.' && !saw_dot && bytes.get(i + 1) != Some(&b'.') {
                     saw_dot = true;
                     i += 1;
                     col += 1;

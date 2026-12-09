@@ -1,11 +1,13 @@
 # sona
 
-**A 495 KB pure-Rust procedural audio, SFX & music synthesis engine built for AI agents.**
+**A 539 KB pure-Rust bidirectional procedural audio engine built for AI agents — Code → Audio AND Audio → Code.**
 
-Zero external crates. Zero Python. Zero ffmpeg. Zero GPU. Zero cloud APIs.  
-Write a few lines of Unix-pipe `.sona` audio code and render studio-mastered stereo WAVs in milliseconds — complete with **ITU-R BS.1770 LUFS loudness telemetry**, **perceptual reference-matching (`sona compare`)**, **automated QA verdicts**, **QA-gated TypeScript & GDScript asset packs (`sona pack`)**, and **pure-Rust spectrogram + waveform PNG visual proofs** so coding agents can *see* and iterate on their own sound design.
+Zero external crates. Zero Python. Zero ffmpeg. Zero GPU. Zero neural networks.  
+Write a few lines of Unix-pipe `.sona` audio code and render studio-mastered stereo WAVs in milliseconds — **or drop ANY real-world `.wav` file into `sona reverse`** and watch it reverse-engineer the sound back into **~400 bytes of editable, parameterized `.sona` code** in under 500 ms (500× smaller than WAV, with up to **97.6% perceptual match** and a split-screen spectrogram diff proof!).
 
-Ships as a single **495 KB** safe-Rust binary (`#![forbid(unsafe_code)]`) with **CLI**, **MCP server**, **Agent Skill (`SKILL.md`)**, an **embedded interactive Web Studio**, a **247 KB zero-dependency WebAssembly build (`web/sona.wasm`)**, and a **Zero-Asset Playable Browser Demo (`web/demo.html`)** with 0 KB of audio files.
+Ships as a single **539 KB** safe-Rust binary (`#![forbid(unsafe_code)]`) with **CLI**, **MCP server (7 tools)**, **Agent Skill (`SKILL.md`)**, an **embedded interactive Web Studio**, a **283 KB zero-dependency WebAssembly build (`web/sona.wasm`)** with drag-and-drop WAV→Code & auto-generated live synth macro sliders, and a **Zero-Asset Playable Browser Demo (`web/demo.html`)** with 0 KB of audio files.
+
+![sona Reverse Synthesis Proof: Windows notify.wav (228 KB) -> 436 bytes of .sona code (97.6% match)](docs/reverse_notify_proof.png)
 
 ![sona Web Studio](docs/studio_preview.png)
 
@@ -37,7 +39,7 @@ cargo build --release
 # Binary: target/release/sona (~495 KB stripped)
 ```
 
-### Render, Compare, Inspect & Pack `.sona` Assets
+### Render, Reverse-Synthesize, Mutate, Compare & Pack `.sona` Assets
 
 ```bash
 # List all 20 built-in studio presets (UI, Game/Foley, Music, Ambient)
@@ -46,11 +48,17 @@ sona presets
 # Render a UI confirmation chime + spectrogram visual proof + QA JSON
 sona render --preset ui-confirm -o confirm.wav --png confirm.png --json
 
-# Render inline .sona code
-sona render -e 'bell(E6) |> reverb(room=0.45, mix=0.28) |> normalize(-14LUFS) |> limit(-1dB)' -o chime.wav
+# REVERSE SYNTHESIS (Audio -> Code!): turn ANY .wav into ~400 bytes of editable .sona code + split-screen proof PNG
+sona reverse notify.wav -o notify.sona --png proof.png
 
-# Compare a candidate WAV against a reference WAV (perceptual spectral + envelope similarity + DSP hints)
-sona compare reference.wav candidate.wav --json
+# MUTATE SOUND DNA: sweep `param` sliders & seeds to generate 8 distinct, QA-verified variations
+sona mutate notify.sona --count 8 -o ./variations/
+
+# Override live `param` knobs directly from CLI
+sona render notify.sona --var start_hz=1400Hz --var space=0.45 -o custom.wav
+
+# Compare any two WAVs (perceptual spectral + envelope similarity + split-screen diff PNG + DSP hints)
+sona compare reference.wav candidate.wav --png diff.png --json
 
 # QA-gated asset pack build + zero-dep typed TypeScript Web Audio player & Godot 4 GDScript bindings
 sona pack ./examples -o ./dist-audio --ts ./src/audio.ts --gd ./audio_pack.gd --strict
@@ -111,7 +119,8 @@ Works with **Cursor**, **Claude Code**, **Codex**, **OpenCode**, and any MCP cli
 ```
 
 Exposed MCP tools:
-- `sona_render` — compiles `.sona` code or preset -> writes WAV/PNG + returns acoustic QA JSON **and inline base64 PNG spectrogram**
+- `sona_render` — compiles `.sona` code or preset (with optional `vars` param overrides) -> writes WAV/PNG + returns acoustic QA JSON **and inline base64 PNG spectrogram**
+- `sona_reverse` — **Audio → Code**: reverse-engineers any WAV file on disk into editable, parameterized `.sona` code + returns match %, compression ratio, and an inline split-screen Reference vs Reconstructed PNG
 - `sona_inspect` — analyzes any WAV file on disk + optional visual proof PNG
 - `sona_compare` — compares a candidate WAV or inline `.sona` script against a reference WAV/preset (spectral + envelope match %, deltas, and DSP tuning hints)
 - `sona_presets` — lists all 20 presets or returns full `.sona` source

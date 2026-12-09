@@ -1,5 +1,5 @@
 //! Pure-Rust Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio.
-//! Exposes `sona_render`, `sona_inspect`, `sona_compare`, `sona_presets`, `sona_validate`, `sona_dsl_reference`.
+//! Exposes `sona_render`, `sona_inspect`, `sona_compare`, `sona_reverse`, `sona_presets`, `sona_validate`, `sona_dsl_reference`.
 
 use std::fs;
 use std::io::{self, BufRead, Write};
@@ -10,6 +10,7 @@ use crate::dsl::{self, RenderOptions};
 use crate::json::{self, Json, base64_encode};
 use crate::png;
 use crate::presets::{PRESETS, find_preset};
+use crate::reverse::{self, ReverseOptions};
 use crate::wav::{self, WavFormat};
 
 pub fn run_stdio() -> Result<(), String> {
@@ -138,6 +139,7 @@ fn call_tool(name: &str, args: &Json) -> Json {
         "sona_render" => tool_render(args),
         "sona_inspect" => tool_inspect(args),
         "sona_compare" => tool_compare(args),
+        "sona_reverse" => tool_reverse(args),
         "sona_presets" => tool_presets(args),
         "sona_validate" => tool_validate(args),
         "sona_dsl_reference" => tool_text(dsl::dsl_reference(), false),
@@ -167,9 +169,21 @@ fn tool_render(args: &Json) -> Json {
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
 
+    let mut vars = Vec::new();
+    if let Some(Json::Object(entries)) = args.get("vars") {
+        for (k, v) in entries {
+            if let Some(s) = v.as_str() {
+                vars.push((k.clone(), s.to_string()));
+            } else if let Some(n) = v.as_f64() {
+                vars.push((k.clone(), format!("{}", n)));
+            }
+        }
+    }
+
     let opts = RenderOptions {
         sample_rate_override,
         seed_override,
+        vars,
     };
 
     let buf = match dsl::render_source(&source, &opts) {
@@ -347,6 +361,73 @@ fn tool_compare(args: &Json) -> Json {
     tool_text(&report.to_json().to_pretty_string(), false)
 }
 
+fn tool_reverse(args: &Json) -> Json {
+    let wav_path = match args.get("wav_path").and_then(|v| v.as_str()) {
+        Some(p) => p,
+        None => return tool_text("Missing required argument 'wav_path'", true),
+    };
+    let bytes = match fs::read(wav_path) {
+        Ok(b) => b,
+        Err(e) => return tool_text(&format!("Could not read '{}': {}", wav_path, e), true),
+    };
+    let reference = match wav::decode_wav(&bytes) {
+        Ok(b) => b,
+        Err(e) => return tool_text(&format!("WAV decode error: {}", e), true),
+    };
+    let max_iters = args
+        .get("max_iters")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(48)
+        .clamp(12, 160) as usize;
+    let label = Path::new(wav_path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(wav_path)
+        .to_string();
+
+    let res = match reverse::reverse_audio(&reference, &ReverseOptions { max_iters, label }) {
+        Ok(r) => r,
+        Err(e) => return tool_text(&format!("Reverse synthesis error: {}", e), true),
+    };
+
+    if let Some(out_sona) = args.get("output_sona").and_then(|v| v.as_str()) {
+        let _ = fs::write(out_sona, &res.code);
+    }
+
+    let include_img = args
+        .get("include_proof_image")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+
+    let mut content = vec![Json::obj([
+        ("type", Json::str("text")),
+        ("text", Json::str(res.to_json().to_pretty_string())),
+    ])];
+
+    if include_img || args.get("output_png").is_some() {
+        let badge = format!("{}X COMP", res.compression_ratio.round() as u64);
+        let diff_png = png::render_compare_png(
+            &reference,
+            &res.reconstructed,
+            &res.comparison,
+            &format!("{} -> {}", wav_path, res.archetype),
+            Some(&badge),
+        );
+        if let Some(out_png) = args.get("output_png").and_then(|v| v.as_str()) {
+            let _ = fs::write(out_png, &diff_png);
+        }
+        if include_img {
+            content.push(Json::obj([
+                ("type", Json::str("image")),
+                ("data", Json::str(base64_encode(&diff_png))),
+                ("mimeType", Json::str("image/png")),
+            ]));
+        }
+    }
+
+    Json::obj([("content", Json::Array(content)), ("isError", Json::Bool(false))])
+}
+
 fn tool_presets(args: &Json) -> Json {
     if let Some(name) = args.get("name").and_then(|v| v.as_str()) {
         return match find_preset(name) {
@@ -493,6 +574,30 @@ fn tools_schema() -> Json {
                             ("candidate_wav", Json::obj([("type", Json::str("string")), ("description", Json::str("Path to candidate WAV file"))])),
                             ("code", Json::obj([("type", Json::str("string")), ("description", Json::str("Optional inline .sona script rendered as candidate"))])),
                             ("candidate_preset", Json::obj([("type", Json::str("string")), ("description", Json::str("Optional built-in preset name as candidate"))])),
+                        ]),
+                    ),
+                ]),
+            ),
+        ]),
+        Json::obj([
+            ("name", Json::str("sona_reverse")),
+            (
+                "description",
+                Json::str("Inverse audio synthesis: reverse-engineer any WAV file on disk into editable, parameterized `.sona` source code using zero-ML acoustic analysis + pattern-search optimization. Returns the `.sona` script, spectral/envelope match %, compression ratio, and an inline split-screen Reference vs Reconstructed spectrogram PNG."),
+            ),
+            (
+                "inputSchema",
+                Json::obj([
+                    ("type", Json::str("object")),
+                    ("required", Json::arr([Json::str("wav_path")])),
+                    (
+                        "properties",
+                        Json::obj([
+                            ("wav_path", Json::obj([("type", Json::str("string")), ("description", Json::str("Path to input WAV file to reverse-engineer"))])),
+                            ("output_sona", Json::obj([("type", Json::str("string")), ("description", Json::str("Optional path to write generated .sona script"))])),
+                            ("output_png", Json::obj([("type", Json::str("string")), ("description", Json::str("Optional path to save split-screen Reference vs Reconstructed PNG"))])),
+                            ("max_iters", Json::obj([("type", Json::str("integer")), ("description", Json::str("Optimization budget (default 48)"))])),
+                            ("include_proof_image", Json::obj([("type", Json::str("boolean")), ("description", Json::str("Return inline split-screen spectrogram PNG (default true)"))])),
                         ]),
                     ),
                 ]),

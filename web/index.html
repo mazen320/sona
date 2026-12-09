@@ -225,6 +225,8 @@
       <button id="btn-stop">STOP</button>
       <button id="btn-loop">LOOP</button>
       <button id="btn-share" title="Copy URL with this patch embedded">SHARE LINK</button>
+      <button id="btn-reverse" title="Drop or select any .wav to reverse-engineer it into .sona code" style="border-color:rgba(245,182,66,0.55);background:rgba(245,182,66,0.14);color:#ffd57a;">REVERSE WAV</button>
+      <input id="wav-file-input" type="file" accept=".wav,audio/wav" class="hidden" />
       <a href="./demo.html" style="font-family:var(--mono);font-size:11px;font-weight:600;text-decoration:none;border-radius:6px;border:1px solid rgba(168,108,255,0.45);background:rgba(168,108,255,0.14);color:#d0adff;padding:7px 10px;">ZERO-ASSET DEMO</a>
       <button id="btn-dl-wav">WAV</button>
       <button id="btn-dl-png">PNG</button>
@@ -258,6 +260,7 @@
           <button class="chip" data-snip="|> seamless(crossfade=200ms)">+ seamless</button>
         </div>
       </div>
+      <div id="macro-rack" class="hidden" style="display:flex;flex-wrap:wrap;gap:10px;padding:8px 14px;background:var(--panel-2);border-bottom:1px solid var(--border);align-items:center;"></div>
       <div class="editor-wrap">
         <div class="gutter" id="gutter">1</div>
         <textarea id="code-editor" spellcheck="false"></textarea>
@@ -336,6 +339,7 @@ const state = {
   activeCat: 'all',
   activePreset: null,
   lastResult: null,
+  paramVars: {},
   loop: false,
   audioCtx: null,
   audioBuffer: null,
@@ -447,11 +451,78 @@ function renderPresetList() {
 
 function selectPreset(preset, autoplay) {
   state.activePreset = preset;
+  state.paramVars = {};
   el('active-title').textContent = preset.name + '.sona';
   editor.value = preset.code.trim() + '\n';
   updateGutter();
   renderPresetList();
   renderAndPlay(autoplay);
+}
+
+function renderMacroRack(params) {
+  const rack = el('macro-rack');
+  if (!params || params.length === 0) {
+    rack.classList.add('hidden');
+    rack.innerHTML = '';
+    return;
+  }
+  rack.classList.remove('hidden');
+  rack.innerHTML = '<span style="font-family:var(--mono);font-size:10px;color:var(--mint);font-weight:700;letter-spacing:0.08em;">LIVE PARAMS</span>';
+  for (const p of params) {
+    const curVal = state.paramVars[p.name] !== undefined ? parseFloat(state.paramVars[p.name]) : p.default;
+    const min = p.min !== null ? p.min : Math.min(0, p.default * 0.25);
+    const max = p.max !== null ? p.max : Math.max(p.default * 2, 1);
+    const step = (max - min) / 200;
+    const wrap = document.createElement('label');
+    wrap.style.cssText = 'display:flex;align-items:center;gap:6px;background:var(--bg);border:1px solid var(--border);border-radius:5px;padding:4px 8px;font-family:var(--mono);font-size:10px;color:var(--muted);';
+    const valSpan = document.createElement('span');
+    valSpan.style.color = 'var(--text)';
+    valSpan.textContent = `${curVal.toFixed(max > 20 ? 0 : 2)}${p.unit}`;
+    const inp = document.createElement('input');
+    inp.type = 'range';
+    inp.min = String(min);
+    inp.max = String(max);
+    inp.step = String(step > 0 ? step : 0.01);
+    inp.value = String(curVal);
+    inp.style.width = '88px';
+    inp.style.accentColor = '#38e0c4';
+    inp.oninput = () => {
+      const v = parseFloat(inp.value);
+      valSpan.textContent = `${v.toFixed(max > 20 ? 0 : 2)}${p.unit}`;
+      state.paramVars[p.name] = `${v}${p.unit}`;
+    };
+    inp.onchange = () => renderAndPlay(true);
+    wrap.append(document.createTextNode(p.name), inp, valSpan);
+    rack.appendChild(wrap);
+  }
+}
+
+async function handleReverseWav(file) {
+  if (!state.sona || !file) return;
+  const status = el('status-msg');
+  status.className = 'status-ok';
+  status.textContent = `Reverse-synthesizing ${file.name} in browser WASM...`;
+  const buf = new Uint8Array(await file.arrayBuffer());
+  const res = state.sona.reverse(buf);
+  if (res.error) {
+    status.className = 'status-err';
+    status.textContent = `Reverse failed: ${res.error}`;
+    return;
+  }
+  state.activePreset = null;
+  state.paramVars = {};
+  el('active-title').textContent = `${file.name} -> ${res.archetype}.sona`;
+  editor.value = res.code;
+  updateGutter();
+  await renderAndPlay(true);
+  // Display split-screen Reference vs Reconstructed comparison PNG
+  el('proof-img').src = 'data:image/png;base64,' + res.diff_png_base64;
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.view === 'proof'));
+  el('view-live').classList.add('hidden');
+  el('view-proof').classList.remove('hidden');
+  const cmp = res.comparison;
+  status.className = 'status-ok';
+  status.textContent = `Reversed ${file.name} -> ${res.archetype} in ${res.reverse_ms.toFixed(0)}ms | MATCH ${cmp.overall_match_pct.toFixed(1)}% (Spectral ${cmp.spectral_similarity_pct.toFixed(1)}%) | ${res.compression_ratio.toFixed(0)}x smaller!`;
 }
 
 async function renderAndPlay(autoplay) {
@@ -462,6 +533,7 @@ async function renderAndPlay(autoplay) {
     title: state.activePreset ? state.activePreset.name : 'CUSTOM PATCH',
     sample_rate: parseInt(el('sample-rate').value, 10),
     seed: parseInt(el('seed-input').value || '42', 10),
+    vars: state.paramVars,
   });
 
   if (data.error) {
@@ -471,6 +543,7 @@ async function renderAndPlay(autoplay) {
   }
 
   state.lastResult = data;
+  renderMacroRack(data.params);
   const a = data.analysis;
   status.className = 'status-ok';
   status.textContent = `Compiled in browser WASM — ${a.duration_sec.toFixed(2)}s @ ${a.sample_rate} Hz`;
@@ -712,6 +785,19 @@ el('btn-dl-png').onclick = () => {
   const bytes = base64ToBytes(state.lastResult.png_base64);
   downloadBlob(new Blob([bytes], { type: 'image/png' }), (state.activePreset?.name || 'sona') + '-proof.png');
 };
+
+el('btn-reverse').onclick = () => el('wav-file-input').click();
+el('wav-file-input').onchange = (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (f) handleReverseWav(f);
+  e.target.value = '';
+};
+window.addEventListener('dragover', (e) => { e.preventDefault(); });
+window.addEventListener('drop', (e) => {
+  e.preventDefault();
+  const f = e.dataTransfer?.files?.[0];
+  if (f && f.name.toLowerCase().endsWith('.wav')) handleReverseWav(f);
+});
 
 function downloadBlob(blob, name) {
   const url = URL.createObjectURL(blob);

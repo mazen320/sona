@@ -1,6 +1,6 @@
 //! Recursive-descent parser for `.sona` scripts.
 
-use crate::dsl::ast::{Arg, BinOp, Directive, Expr, Program, Span, Stmt, Unit};
+use crate::dsl::ast::{Arg, BinOp, Directive, Expr, ParamDef, Program, Span, Stmt, Unit};
 use crate::dsl::lexer::{Token, TokenKind, tokenize};
 
 const MAX_PARSE_DEPTH: usize = 64;
@@ -46,12 +46,71 @@ impl Parser {
 
     fn parse_program(&mut self) -> Result<Program, String> {
         let mut directives = Vec::new();
+        let mut params = Vec::new();
         let mut statements = Vec::new();
 
         self.eat_semis();
         while !matches!(self.cur().kind, TokenKind::Eof) {
             // Directives: `bpm 120`, `duration 2s`, `rate 48000`, `seed 42`
             if let TokenKind::Ident(ref kw) = self.cur().kind {
+                if kw == "param" && !matches!(self.peek(1).kind, TokenKind::LParen | TokenKind::Eq) {
+                    let span = self.advance().span;
+                    let name = match self.advance().kind {
+                        TokenKind::Ident(id) => id,
+                        other => {
+                            return Err(format!(
+                                "Line {}, col {}: expected parameter name after 'param', found {:?}",
+                                span.line, span.col, other
+                            ));
+                        }
+                    };
+                    if !matches!(self.cur().kind, TokenKind::Eq) {
+                        return Err(format!(
+                            "Line {}, col {}: expected '=' after 'param {}'",
+                            self.cur().span.line,
+                            self.cur().span.col,
+                            name
+                        ));
+                    }
+                    self.advance();
+                    let (default_value, unit) = self.parse_signed_number("param")?;
+                    let mut min = None;
+                    let mut max = None;
+                    if matches!(self.cur().kind, TokenKind::LParen) {
+                        self.advance();
+                        let (lo, lo_u) = self.parse_signed_number("param min")?;
+                        if !matches!(self.cur().kind, TokenKind::DotDot) {
+                            return Err(format!(
+                                "Line {}, col {}: expected '..' inside param range",
+                                self.cur().span.line,
+                                self.cur().span.col
+                            ));
+                        }
+                        self.advance();
+                        let (hi, hi_u) = self.parse_signed_number("param max")?;
+                        if !matches!(self.cur().kind, TokenKind::RParen) {
+                            return Err(format!(
+                                "Line {}, col {}: expected ')' to close param range",
+                                self.cur().span.line,
+                                self.cur().span.col
+                            ));
+                        }
+                        self.advance();
+                        min = Some(normalize_param_bound(lo, lo_u, unit));
+                        max = Some(normalize_param_bound(hi, hi_u, unit));
+                    }
+                    params.push(ParamDef {
+                        name,
+                        default_value,
+                        unit,
+                        min,
+                        max,
+                        span,
+                    });
+                    self.eat_semis();
+                    continue;
+                }
+
                 let is_directive = matches!(
                     kw.as_str(),
                     "bpm" | "duration" | "dur" | "rate" | "sample_rate" | "seed"
@@ -112,8 +171,26 @@ impl Parser {
 
         Ok(Program {
             directives,
+            params,
             statements,
         })
+    }
+
+    fn parse_signed_number(&mut self, ctx: &str) -> Result<(f64, Unit), String> {
+        let neg = if matches!(self.cur().kind, TokenKind::Minus) {
+            self.advance();
+            true
+        } else {
+            false
+        };
+        let tok = self.advance();
+        match tok.kind {
+            TokenKind::Number(v, u) => Ok((if neg { -v } else { v }, u)),
+            _ => Err(format!(
+                "Line {}, col {}: '{}' expects a numeric value",
+                tok.span.line, tok.span.col, ctx
+            )),
+        }
     }
 
     fn parse_directive_number(&mut self, kw: &str) -> Result<(f64, Unit), String> {
@@ -369,5 +446,15 @@ impl Parser {
             }
         }
         Ok(args)
+    }
+}
+
+fn normalize_param_bound(val: f64, from_unit: Unit, target_unit: Unit) -> f64 {
+    match (from_unit, target_unit) {
+        (Unit::KHz, Unit::Hz) => val * 1000.0,
+        (Unit::Hz, Unit::KHz) => val * 0.001,
+        (Unit::Sec, Unit::Ms) => val * 1000.0,
+        (Unit::Ms, Unit::Sec) => val * 0.001,
+        _ => val,
     }
 }

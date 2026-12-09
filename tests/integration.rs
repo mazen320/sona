@@ -211,7 +211,7 @@ fn test_mcp_protocol_initialize_list_and_render() {
         Some(json::Json::Array(a)) => a,
         _ => panic!("expected tools array"),
     };
-    assert_eq!(tool_arr.len(), 6);
+    assert_eq!(tool_arr.len(), 7);
 
     // 3. tools/call sona_render with inline PNG proof
     let render = mcp::handle_jsonrpc_line(
@@ -345,4 +345,84 @@ fn test_pack_builds_manifest_ts_gd_and_enforces_qa_gate() {
     assert!(err.contains("QA Gate FAILED"));
 
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn test_param_directives_and_var_overrides() {
+    let code = r#"
+duration 0.25s
+param pitch = 440Hz (110Hz..1760Hz)
+param cutoff = 2000Hz (200Hz..8000Hz)
+sine(pitch) |> lpf(cutoff) |> limit(-1dB)
+"#;
+    let params = dsl::extract_params(code).expect("extract params");
+    assert_eq!(params.len(), 2);
+    assert_eq!(params[0].name, "pitch");
+    assert_eq!(params[0].min, Some(110.0));
+    assert_eq!(params[0].max, Some(1760.0));
+
+    let low = dsl::render_source(
+        code,
+        &RenderOptions {
+            vars: vec![("pitch".to_string(), "220Hz".to_string())],
+            ..RenderOptions::default()
+        },
+    )
+    .unwrap();
+    let high = dsl::render_source(
+        code,
+        &RenderOptions {
+            vars: vec![("pitch".to_string(), "1320Hz".to_string())],
+            ..RenderOptions::default()
+        },
+    )
+    .unwrap();
+    let r_low = analysis::analyze(&low);
+    let r_high = analysis::analyze(&high);
+    assert!(
+        r_high.spectral_centroid_hz > r_low.spectral_centroid_hz + 700.0,
+        "param override did not shift pitch: low={} vs high={}",
+        r_low.spectral_centroid_hz,
+        r_high.spectral_centroid_hz
+    );
+}
+
+#[test]
+fn test_reverse_audio_synthesizes_high_match_editable_sona_code() {
+    let cases = [
+        ("laser", "duration 0.35s; chirp(1800Hz, 180Hz, curve=exp) |> env(2ms, 220ms, 0, 80ms) |> normalize(-12LUFS) |> limit(-1dB)"),
+        ("wood_knock", "duration 0.35s; modal(380Hz, material=wood, decay=180ms, strike=0.8) |> normalize(-14LUFS) |> limit(-1dB)"),
+        ("bell_chime", "duration 0.65s; bell(E6, decay=380ms) |> reverb(room=0.45, mix=0.25) |> normalize(-14LUFS) |> limit(-1dB)"),
+    ];
+    for (label, src) in cases {
+        let target = dsl::render_source(src, &RenderOptions::default()).unwrap();
+        let res = sona::reverse::reverse_audio(
+            &target,
+            &sona::reverse::ReverseOptions {
+                max_iters: 42,
+                label: label.to_string(),
+            },
+        )
+        .expect("reverse_audio succeeded");
+        assert!(
+            res.comparison.overall_match_pct >= 80.0,
+            "[{}] match too low: {:.1}% (archetype={})\ncode:\n{}",
+            label,
+            res.comparison.overall_match_pct,
+            res.archetype,
+            res.code
+        );
+        // Generated code must declare live `param` knobs and compile cleanly!
+        let params = dsl::extract_params(&res.code).expect("valid generated .sona");
+        assert!(!params.is_empty(), "[{}] should emit param declarations", label);
+        // Split-screen comparison PNG must be valid PNG!
+        let diff_png = png::render_compare_png(
+            &target,
+            &res.reconstructed,
+            &res.comparison,
+            label,
+            Some("TEST"),
+        );
+        assert_eq!(&diff_png[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+    }
 }

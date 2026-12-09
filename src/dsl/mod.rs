@@ -6,6 +6,7 @@ pub mod lexer;
 pub mod parser;
 
 use crate::dsp::AudioBuffer;
+pub use ast::{ParamDef, Unit};
 pub use eval::RenderOptions;
 
 pub fn render_source(src: &str, opts: &RenderOptions) -> Result<AudioBuffer, String> {
@@ -13,12 +14,31 @@ pub fn render_source(src: &str, opts: &RenderOptions) -> Result<AudioBuffer, Str
     eval::eval_program(&program, opts)
 }
 
+pub fn extract_params(src: &str) -> Result<Vec<ParamDef>, String> {
+    let program = parser::parse(src)?;
+    Ok(program.params)
+}
+
+pub fn unit_suffix(unit: Unit) -> &'static str {
+    match unit {
+        Unit::None => "",
+        Unit::Hz => "Hz",
+        Unit::KHz => "kHz",
+        Unit::Sec => "s",
+        Unit::Ms => "ms",
+        Unit::Db => "dB",
+        Unit::Lufs => "LUFS",
+        Unit::Percent => "%",
+        Unit::Beats => "b",
+    }
+}
+
 pub fn validate_source(src: &str) -> Result<(), String> {
     let program = parser::parse(src)?;
     // Fast dry-run check at low sample rate so semantic errors are caught too
     let opts = RenderOptions {
         sample_rate_override: Some(8_000),
-        seed_override: None,
+        ..RenderOptions::default()
     };
     eval::eval_program(&program, &opts)?;
     Ok(())

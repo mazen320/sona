@@ -14,6 +14,7 @@ use crate::dsl::ast::{Arg, BinOp, Directive, Expr, Program, Span, Stmt, Unit};
 pub struct RenderOptions {
     pub sample_rate_override: Option<u32>,
     pub seed_override: Option<u64>,
+    pub vars: Vec<(String, String)>,
 }
 
 impl Default for RenderOptions {
@@ -21,6 +22,7 @@ impl Default for RenderOptions {
         Self {
             sample_rate_override: None,
             seed_override: None,
+            vars: Vec::new(),
         }
     }
 }
@@ -169,6 +171,18 @@ pub fn eval_program(program: &Program, opts: &RenderOptions) -> Result<AudioBuff
         rng: Rng::new(seed),
         vars: HashMap::new(),
     };
+
+    // Bind declared `param` defaults
+    for p in &program.params {
+        ctx.vars
+            .insert(p.name.clone(), Value::Number(p.default_value, p.unit));
+    }
+
+    // Apply CLI / MCP / Studio `--var name=value` overrides
+    for (name, raw_val) in &opts.vars {
+        let parsed = parse_var_override(raw_val, program.params.iter().find(|p| p.name == *name).map(|p| p.unit))?;
+        ctx.vars.insert(name.clone(), parsed);
+    }
 
     let mut last_audio: Option<(AudioBuffer, Span)> = None;
 
@@ -1276,5 +1290,48 @@ fn eval_stage(
             "Line {}, col {}: unknown processor '|>' stage '{}'. Try env, fade, lpf, hpf, bpf, notch, ladder, drive, bitcrush, gain, pan, width, chorus, delay, reverb, tremolo, reverse, trim, loop, normalize, limit.",
             span.line, span.col, name
         )),
+    }
+}
+
+fn parse_var_override(raw: &str, default_unit: Option<Unit>) -> Result<Value, String> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("true") {
+        return Ok(Value::Bool(true));
+    }
+    if trimmed.eq_ignore_ascii_case("false") {
+        return Ok(Value::Bool(false));
+    }
+    let tokens = crate::dsl::lexer::tokenize(trimmed)?;
+    match tokens.as_slice() {
+        [t, eof] if matches!(eof.kind, crate::dsl::lexer::TokenKind::Eof) => match &t.kind {
+            crate::dsl::lexer::TokenKind::Number(v, u) => {
+                let unit = if *u == Unit::None {
+                    default_unit.unwrap_or(Unit::None)
+                } else {
+                    *u
+                };
+                Ok(Value::Number(*v, unit))
+            }
+            crate::dsl::lexer::TokenKind::String(s) | crate::dsl::lexer::TokenKind::Ident(s) => {
+                Ok(Value::String(s.clone()))
+            }
+            _ => Err(format!("Invalid --var value '{}'", raw)),
+        },
+        [neg, t, eof]
+            if matches!(neg.kind, crate::dsl::lexer::TokenKind::Minus)
+                && matches!(eof.kind, crate::dsl::lexer::TokenKind::Eof) =>
+        {
+            if let crate::dsl::lexer::TokenKind::Number(v, u) = &t.kind {
+                let unit = if *u == Unit::None {
+                    default_unit.unwrap_or(Unit::None)
+                } else {
+                    *u
+                };
+                Ok(Value::Number(-*v, unit))
+            } else {
+                Err(format!("Invalid --var value '{}'", raw))
+            }
+        }
+        _ => Ok(Value::String(trimmed.to_string())),
     }
 }

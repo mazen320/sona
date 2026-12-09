@@ -20,8 +20,19 @@ pub enum Unit {
 }
 
 #[derive(Debug, Clone)]
+pub struct ParamDef {
+    pub name: String,
+    pub default_value: f64,
+    pub unit: Unit,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
 pub struct Program {
     pub directives: Vec<Directive>,
+    pub params: Vec<ParamDef>,
     pub statements: Vec<Stmt>,
 }
 

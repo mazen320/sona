@@ -61,7 +61,7 @@ pub fn build_pack(opts: &PackOptions) -> Result<PackSummary, String> {
 
     let render_opts = RenderOptions {
         sample_rate_override: opts.sample_rate,
-        seed_override: None,
+        ..RenderOptions::default()
     };
 
     for path in entries {

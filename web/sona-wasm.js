@@ -29,7 +29,7 @@ export async function loadSona(wasmUrl = './sona.wasm') {
     instance = mod.instance;
   }
 
-  const { memory, sona_alloc, sona_free, sona_render, sona_presets, sona_version } = instance.exports;
+  const { memory, sona_alloc, sona_free, sona_render, sona_reverse, sona_presets, sona_version } = instance.exports;
 
   function readAndFreePacked(packedBigInt) {
     const packed = BigInt(packedBigInt);
@@ -62,6 +62,20 @@ export async function loadSona(wasmUrl = './sona.wasm') {
       const res = JSON.parse(jsonStr);
       const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
       res.render_ms = Math.round((t1 - t0) * 100) / 100;
+      return res;
+    },
+    reverse(wavUint8Array) {
+      const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const bytes = wavUint8Array instanceof Uint8Array ? wavUint8Array : new Uint8Array(wavUint8Array);
+      const ptr = sona_alloc(bytes.length);
+      if (!ptr) throw new Error('WASM alloc failed');
+      new Uint8Array(memory.buffer, ptr, bytes.length).set(bytes);
+      const packed = sona_reverse(ptr, bytes.length);
+      sona_free(ptr, bytes.length);
+      const jsonStr = readAndFreePacked(packed);
+      const res = JSON.parse(jsonStr);
+      const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      res.reverse_ms = Math.round((t1 - t0) * 100) / 100;
       return res;
     },
   };

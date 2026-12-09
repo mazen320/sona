@@ -147,6 +147,7 @@ fn handle_api_render(stream: &mut TcpStream, body: &[u8]) -> Result<(), String> 
             .and_then(|v| v.as_u64())
             .map(|v| v as u32),
         seed_override: req.get("seed").and_then(|v| v.as_u64()),
+        vars: Vec::new(),
     };
 
     let t0 = Instant::now();

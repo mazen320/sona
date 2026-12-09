@@ -3,7 +3,7 @@
 //! Zero external crates: implements CRC32, Adler32, zlib framing, 5x7 bitmap font,
 //! and Inferno perceptual colormap directly in safe Rust.
 
-use crate::analysis::AcousticReport;
+use crate::analysis::{AcousticReport, CompareReport};
 use crate::dsp::{AudioBuffer, fft::stft_db};
 
 const WIDTH: usize = 1120;
@@ -303,6 +303,171 @@ pub fn render_proof_png(buf: &AudioBuffer, report: &AcousticReport, title: &str)
     }
 
     encode_rgb_png(WIDTH as u32, HEIGHT as u32, &c.pixels)
+}
+
+/// Render a split-screen 1120x680 Reference vs Reconstructed Acoustic Match Visual Proof PNG.
+pub fn render_compare_png(
+    reference: &AudioBuffer,
+    candidate: &AudioBuffer,
+    cmp: &CompareReport,
+    title: &str,
+    extra_badge: Option<&str>,
+) -> Vec<u8> {
+    let h = 680usize;
+    let mut c = Canvas::new(WIDTH, h, [11, 13, 19]);
+
+    // Header
+    c.fill_rect(0, 0, WIDTH, 66, [16, 19, 28]);
+    c.hline(0, WIDTH, 65, [38, 46, 66], 1.0);
+    c.fill_rect(18, 16, 8, 34, [56, 224, 196]);
+    c.draw_text(36, 16, "SONA // REVERSE & COMPARE PROOF", [235, 242, 255], 2);
+
+    let sub: String = title.chars().take(48).collect();
+    c.draw_text(36, 40, &sub.to_uppercase(), [135, 152, 178], 1);
+
+    // Match score pill
+    let match_pct = cmp.overall_match_pct;
+    let (pill_bg, pill_fg) = if match_pct >= 85.0 {
+        ([16, 78, 56], [90, 255, 190])
+    } else if match_pct >= 68.0 {
+        ([88, 66, 18], [255, 214, 96])
+    } else {
+        ([96, 24, 34], [255, 118, 132])
+    };
+    let pill_label = format!("MATCH {:.1}%", match_pct);
+    c.fill_rect(WIDTH - 196, 14, 178, 36, pill_bg);
+    c.stroke_rect(WIDTH - 196, 14, 178, 36, pill_fg);
+    c.draw_text(WIDTH - 180, 25, &pill_label, pill_fg, 2);
+
+    // Metrics strip
+    let mut strip = format!(
+        "SPECTRAL {:.1}%   ENVELOPE {:.1}%   DLUFS {:+.1}   DCENTROID {:+.0}HZ   DDUR {:+.2}S",
+        cmp.spectral_similarity_pct,
+        cmp.envelope_similarity_pct,
+        cmp.delta_lufs,
+        cmp.delta_centroid_hz,
+        cmp.delta_duration_sec
+    );
+    if let Some(badge) = extra_badge {
+        strip.push_str("   ");
+        strip.push_str(&badge.to_uppercase());
+    }
+    c.fill_rect(18, 76, WIDTH - 36, 26, [18, 22, 32]);
+    c.stroke_rect(18, 76, WIDTH - 36, 26, [34, 42, 58]);
+    c.draw_text(28, 85, &strip, [208, 220, 240], 1);
+
+    let plot_x = 64usize;
+    let plot_w = WIDTH - 128;
+
+    draw_lane(
+        &mut c,
+        reference,
+        &cmp.reference,
+        plot_x,
+        122,
+        plot_w,
+        "REFERENCE AUDIO (ORIGINAL WAV)",
+        [56, 224, 196],
+    );
+
+    draw_lane(
+        &mut c,
+        candidate,
+        &cmp.candidate,
+        plot_x,
+        396,
+        plot_w,
+        "SONA RECONSTRUCTION (PROCEDURAL .SONA)",
+        [168, 108, 255],
+    );
+
+    if let Some(hint) = cmp.hints.first() {
+        let short: String = hint.chars().take(125).collect();
+        c.draw_text(plot_x, h - 18, &short.to_uppercase(), [168, 184, 208], 1);
+    }
+
+    encode_rgb_png(WIDTH as u32, h as u32, &c.pixels)
+}
+
+fn draw_lane(
+    c: &mut Canvas,
+    buf: &AudioBuffer,
+    rep: &AcousticReport,
+    plot_x: usize,
+    top_y: usize,
+    plot_w: usize,
+    label: &str,
+    accent: [u8; 3],
+) {
+    let wf_h = 68usize;
+    let sp_y = top_y + wf_h + 10;
+    let sp_h = 162usize;
+
+    let title = format!(
+        "{}  |  {:.2}S  |  {:.1} LUFS  |  CENTROID {:.0}HZ",
+        label, rep.duration_sec, rep.integrated_lufs, rep.spectral_centroid_hz
+    );
+    c.draw_text(plot_x, top_y - 12, &title, accent, 1);
+
+    // Waveform mini-lane
+    c.fill_rect(plot_x, top_y, plot_w, wf_h, [14, 17, 25]);
+    let mid = top_y + wf_h / 2;
+    c.hline(plot_x, plot_x + plot_w, mid, [42, 50, 70], 1.0);
+    let n = buf.len();
+    if n > 0 {
+        let half = (wf_h / 2 - 4) as f64;
+        for col in 0..plot_w {
+            let s0 = col * n / plot_w;
+            let s1 = ((col + 1) * n / plot_w).max(s0 + 1).min(n);
+            let mut mn = 0.0f32;
+            let mut mx = 0.0f32;
+            for i in s0..s1 {
+                let m = 0.5 * (buf.left[i] + buf.right[i]);
+                if m < mn { mn = m; }
+                if m > mx { mx = m; }
+            }
+            let y0 = (mid as f64 - mx.clamp(-1.0, 1.0) as f64 * half) as usize;
+            let y1 = (mid as f64 - mn.clamp(-1.0, 1.0) as f64 * half) as usize;
+            c.vline(plot_x + col, y0.min(y1), y0.max(y1) + 1, accent, 0.85);
+        }
+    }
+    c.stroke_rect(plot_x, top_y, plot_w, wf_h, [40, 48, 68]);
+
+    // Log-frequency spectrogram mini-lane
+    c.fill_rect(plot_x, sp_y, plot_w, sp_h, [10, 10, 18]);
+    let mono = buf.mono_mix();
+    let fft_size = 1024usize;
+    let frames = stft_db(&mono, fft_size, plot_w);
+    let nyquist = (buf.sample_rate as f64 * 0.5).max(1000.0);
+    let f_min = 40.0f64;
+    let f_max = nyquist.min(20_000.0);
+    let log_min = f_min.ln();
+    let log_max = f_max.ln();
+    let bins = fft_size / 2 + 1;
+
+    for col in 0..plot_w {
+        let col_db = &frames[col];
+        for row in 0..sp_h {
+            let norm_y = 1.0 - (row as f64 / (sp_h - 1).max(1) as f64);
+            let freq = (log_min + norm_y * (log_max - log_min)).exp();
+            let bin_f = (freq / nyquist) * (bins - 1) as f64;
+            let b0 = (bin_f.floor() as usize).min(bins - 1);
+            let b1 = (b0 + 1).min(bins - 1);
+            let t = (bin_f - b0 as f64) as f32;
+            let db = col_db[b0] * (1.0 - t) + col_db[b1] * t;
+            let intensity = ((db + 88.0) / 82.0).clamp(0.0, 1.0);
+            c.set(plot_x + col, sp_y + row, inferno_color(intensity));
+        }
+    }
+    for &(hz, lbl) in &[(80.0, "80HZ"), (400.0, "400"), (1500.0, "1.5K"), (6000.0, "6KHZ")] {
+        if hz >= f_min && hz <= f_max {
+            let norm = (hz.ln() - log_min) / (log_max - log_min);
+            let py = sp_y + ((1.0 - norm) * (sp_h - 1) as f64) as usize;
+            c.hline(plot_x + 1, plot_x + plot_w - 1, py, [255, 255, 255], 0.12);
+            c.draw_text(plot_x - 42, py.saturating_sub(3), lbl, [130, 146, 170], 1);
+        }
+    }
+    c.stroke_rect(plot_x, sp_y, plot_w, sp_h, [44, 54, 76]);
 }
 
 /// Perceptually uniform Inferno colormap (black -> indigo -> magenta -> orange -> bright cream).

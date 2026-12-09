@@ -12,6 +12,7 @@ pub mod mcp;
 pub mod pack;
 pub mod png;
 pub mod presets;
+pub mod reverse;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod studio_server;
 pub mod wav;

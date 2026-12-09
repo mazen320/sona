@@ -14,6 +14,7 @@ use sona::mcp;
 use sona::pack::{self, PackOptions};
 use sona::png;
 use sona::presets::{PRESETS, find_preset};
+use sona::reverse::{self, ReverseOptions};
 use sona::studio_server;
 use sona::wav::{self, WavFormat};
 
@@ -35,6 +36,8 @@ fn run(args: &[String]) -> Result<(), String> {
         "render" => cmd_render(&args[1..]),
         "inspect" => cmd_inspect(&args[1..]),
         "compare" => cmd_compare(&args[1..]),
+        "reverse" => cmd_reverse(&args[1..]),
+        "mutate" => cmd_mutate(&args[1..]),
         "presets" => cmd_presets(&args[1..]),
         "check" => cmd_check(&args[1..]),
         "batch" => cmd_batch(&args[1..]),
@@ -68,6 +71,7 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
     let mut out_png: Option<String> = None;
     let mut sample_rate: Option<u32> = None;
     let mut seed: Option<u64> = None;
+    let mut vars: Vec<(String, String)> = Vec::new();
     let mut json_out = false;
     let mut float32 = false;
 
@@ -99,6 +103,14 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
                 i += 1;
                 let s = args.get(i).ok_or("Missing argument for --seed")?;
                 seed = Some(s.parse().map_err(|_| format!("Invalid seed '{}'", s))?);
+            }
+            "--var" | "-V" => {
+                i += 1;
+                let kv = args.get(i).ok_or("Missing argument for --var (use name=value)")?;
+                let (k, v) = kv
+                    .split_once('=')
+                    .ok_or_else(|| format!("Invalid --var '{}': expected name=value", kv))?;
+                vars.push((k.trim().to_string(), v.trim().to_string()));
             }
             "--json" => json_out = true,
             "--f32" => float32 = true,
@@ -145,6 +157,7 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
     let opts = RenderOptions {
         sample_rate_override: sample_rate,
         seed_override: seed,
+        vars,
     };
 
     let t0 = Instant::now();
@@ -383,19 +396,29 @@ fn cmd_batch(args: &[String]) -> Result<(), String> {
 
 fn cmd_compare(args: &[String]) -> Result<(), String> {
     let mut files: Vec<String> = Vec::new();
+    let mut out_png: Option<String> = None;
     let mut json_out = false;
 
-    for a in args {
-        match a.as_str() {
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
             "--json" => json_out = true,
+            "--png" | "--proof" => {
+                i += 1;
+                out_png = Some(args.get(i).ok_or("Missing argument for --png")?.clone());
+            }
             flag if flag.starts_with('-') => {
                 return Err(format!("Unknown flag '{}' in compare", flag));
             }
             pos => files.push(pos.to_string()),
         }
+        i += 1;
     }
     if files.len() != 2 {
-        return Err("Usage: sona compare <reference.wav> <candidate.wav> [--json]".to_string());
+        return Err(
+            "Usage: sona compare <reference.wav> <candidate.wav> [--png diff.png] [--json]"
+                .to_string(),
+        );
     }
     let ref_bytes =
         fs::read(&files[0]).map_err(|e| format!("Cannot read '{}': {}", files[0], e))?;
@@ -404,6 +427,23 @@ fn cmd_compare(args: &[String]) -> Result<(), String> {
     let ref_buf = wav::decode_wav(&ref_bytes)?;
     let cand_buf = wav::decode_wav(&cand_bytes)?;
     let rep = analysis::compare(&ref_buf, &cand_buf);
+
+    if let Some(ref png_path) = out_png {
+        let png_bytes = png::render_compare_png(
+            &ref_buf,
+            &cand_buf,
+            &rep,
+            &format!("{} VS {}", files[0], files[1]),
+            None,
+        );
+        if let Some(parent) = Path::new(png_path).parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+        }
+        fs::write(png_path, &png_bytes)
+            .map_err(|e| format!("Failed writing '{}': {}", png_path, e))?;
+    }
 
     if json_out {
         println!("{}", rep.to_json().to_pretty_string());
@@ -427,7 +467,238 @@ fn cmd_compare(args: &[String]) -> Result<(), String> {
         for hint in &rep.hints {
             println!("  Hint: {}", hint);
         }
+        if let Some(p) = out_png {
+            println!("Comparison proof written to {}", p);
+        }
     }
+    Ok(())
+}
+
+fn cmd_reverse(args: &[String]) -> Result<(), String> {
+    let mut input_wav: Option<String> = None;
+    let mut out_sona: Option<String> = None;
+    let mut out_wav: Option<String> = None;
+    let mut out_png: Option<String> = None;
+    let mut max_iters = 48usize;
+    let mut json_out = false;
+
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-o" | "--out" => {
+                i += 1;
+                out_sona = Some(args.get(i).ok_or("Missing argument for -o")?.clone());
+            }
+            "--wav" => {
+                i += 1;
+                out_wav = Some(args.get(i).ok_or("Missing argument for --wav")?.clone());
+            }
+            "--png" | "--proof" => {
+                i += 1;
+                out_png = Some(args.get(i).ok_or("Missing argument for --png")?.clone());
+            }
+            "--iters" => {
+                i += 1;
+                let s = args.get(i).ok_or("Missing argument for --iters")?;
+                max_iters = s
+                    .parse::<usize>()
+                    .map_err(|_| format!("Invalid --iters '{}'", s))?
+                    .clamp(12, 200);
+            }
+            "--json" => json_out = true,
+            flag if flag.starts_with('-') => {
+                return Err(format!("Unknown flag '{}' in reverse", flag));
+            }
+            pos => input_wav = Some(pos.to_string()),
+        }
+        i += 1;
+    }
+
+    let wav_path = input_wav.ok_or(
+        "Usage: sona reverse <input.wav> [-o out.sona] [--wav reconstructed.wav] [--png proof.png] [--iters 48] [--json]",
+    )?;
+    let bytes = fs::read(&wav_path).map_err(|e| format!("Cannot read '{}': {}", wav_path, e))?;
+    let reference = wav::decode_wav(&bytes)?;
+    let label = Path::new(&wav_path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&wav_path)
+        .to_string();
+
+    let t0 = Instant::now();
+    let res = reverse::reverse_audio(&reference, &ReverseOptions { max_iters, label })?;
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    if let Some(ref p) = out_sona {
+        if let Some(parent) = Path::new(p).parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+        }
+        fs::write(p, &res.code).map_err(|e| format!("Failed writing '{}': {}", p, e))?;
+    }
+    if let Some(ref p) = out_wav {
+        let wav_bytes = wav::encode_wav(&res.reconstructed, WavFormat::Pcm16);
+        fs::write(p, &wav_bytes).map_err(|e| format!("Failed writing '{}': {}", p, e))?;
+    }
+    if let Some(ref p) = out_png {
+        let badge = format!("{}X COMP", res.compression_ratio.round() as u64);
+        let diff_png = png::render_compare_png(
+            &reference,
+            &res.reconstructed,
+            &res.comparison,
+            &format!("{} -> {}", wav_path, res.archetype),
+            Some(&badge),
+        );
+        if let Some(parent) = Path::new(p).parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+        }
+        fs::write(p, &diff_png).map_err(|e| format!("Failed writing '{}': {}", p, e))?;
+    }
+
+    if json_out {
+        println!("{}", res.to_json().to_pretty_string());
+    } else {
+        println!(
+            "Reversed {} -> archetype '{}' in {:.1}ms ({} iters) | Match: {:.1}% (Spectral {:.1}%, Envelope {:.1}%) | {:.0}x smaller ({} B vs {} B)",
+            wav_path,
+            res.archetype,
+            elapsed_ms,
+            res.iterations,
+            res.comparison.overall_match_pct,
+            res.comparison.spectral_similarity_pct,
+            res.comparison.envelope_similarity_pct,
+            res.compression_ratio,
+            res.code.len(),
+            bytes.len()
+        );
+        if let Some(p) = out_sona {
+            println!("Saved .sona script to {}", p);
+        } else {
+            println!("\n{}", res.code);
+        }
+        if let Some(p) = out_wav {
+            println!("Saved reconstructed WAV to {}", p);
+        }
+        if let Some(p) = out_png {
+            println!("Saved split-screen comparison proof to {}", p);
+        }
+    }
+    Ok(())
+}
+
+fn cmd_mutate(args: &[String]) -> Result<(), String> {
+    let mut input_sona: Option<String> = None;
+    let mut out_dir = "mutations".to_string();
+    let mut count = 6usize;
+    let mut with_png = false;
+
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-o" | "--out" => {
+                i += 1;
+                out_dir = args.get(i).ok_or("Missing argument for -o")?.clone();
+            }
+            "-n" | "--count" => {
+                i += 1;
+                let s = args.get(i).ok_or("Missing argument for --count")?;
+                count = s
+                    .parse::<usize>()
+                    .map_err(|_| format!("Invalid --count '{}'", s))?
+                    .clamp(1, 64);
+            }
+            "--png" => with_png = true,
+            flag if flag.starts_with('-') => {
+                return Err(format!("Unknown flag '{}' in mutate", flag));
+            }
+            pos => input_sona = Some(pos.to_string()),
+        }
+        i += 1;
+    }
+
+    let path = input_sona
+        .ok_or("Usage: sona mutate <patch.sona> [--count 6] [-o out_dir] [--png]")?;
+    let source = fs::read_to_string(&path)
+        .map_err(|e| format!("Failed reading '{}': {}", path, e))?;
+    let stem = Path::new(&path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("patch");
+    let params = dsl::extract_params(&source)?;
+
+    fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+    let t0 = Instant::now();
+    let mut manifest = Vec::new();
+    let phi = 0.618_033_988_749_895f64;
+
+    for idx in 0..count {
+        let mut vars = Vec::new();
+        let mut vars_json = Vec::new();
+        for (p_i, p) in params.iter().enumerate() {
+            // Quasi-random golden-ratio sequence across [min..max] so every variant is distinct
+            let u = ((idx as f64 + 1.0) * (phi + p_i as f64 * 0.137)) % 1.0;
+            let val = match (p.min, p.max) {
+                (Some(lo), Some(hi)) if hi > lo => {
+                    if lo > 0.0 && hi / lo > 4.0 {
+                        lo * (hi / lo).powf(u)
+                    } else {
+                        lo + (hi - lo) * u
+                    }
+                }
+                _ => p.default_value * (0.75 + 0.5 * u),
+            };
+            let formatted = format!("{:.3}{}", val, dsl::unit_suffix(p.unit));
+            vars.push((p.name.clone(), formatted.clone()));
+            vars_json.push((p.name.as_str(), Json::str(formatted)));
+        }
+
+        let seed = 1000 + (idx as u64 + 1) * 7919;
+        let opts = RenderOptions {
+            sample_rate_override: None,
+            seed_override: Some(seed),
+            vars,
+        };
+        let buf = dsl::render_source(&source, &opts)?;
+        let report = analysis::analyze(&buf);
+        let name = format!("{}_var{:02}", stem, idx + 1);
+        let wav_path = Path::new(&out_dir).join(format!("{}.wav", name));
+        fs::write(&wav_path, wav::encode_wav(&buf, WavFormat::Pcm16))
+            .map_err(|e| e.to_string())?;
+        if with_png {
+            let png_path = Path::new(&out_dir).join(format!("{}.png", name));
+            fs::write(&png_path, png::render_proof_png(&buf, &report, &name))
+                .map_err(|e| e.to_string())?;
+        }
+        println!(
+            "  [{}] {} (seed={}, {:.2}s, {:.1} LUFS, centroid {:.0} Hz)",
+            report.verdict.to_uppercase(),
+            wav_path.display(),
+            seed,
+            report.duration_sec,
+            report.integrated_lufs,
+            report.spectral_centroid_hz
+        );
+        manifest.push(Json::obj([
+            ("id", Json::str(&name)),
+            ("seed", Json::num(seed as f64)),
+            ("vars", Json::obj(vars_json)),
+            ("wav", Json::str(wav_path.display().to_string())),
+            ("analysis", report.to_json()),
+        ]));
+    }
+
+    let manifest_path = Path::new(&out_dir).join("mutations.json");
+    fs::write(&manifest_path, Json::Array(manifest).to_pretty_string())
+        .map_err(|e| e.to_string())?;
+    println!(
+        "Generated {} variations in {:.1}ms -> {}",
+        count,
+        t0.elapsed().as_secs_f64() * 1000.0,
+        manifest_path.display()
+    );
     Ok(())
 }
 
@@ -547,9 +818,11 @@ fn print_help() {
         r#"sona {} — Pure-Rust declarative procedural audio & sound-design engine for AI agents
 
 USAGE:
-  sona render <file.sona | -e "code" | --preset NAME> [-o out.wav] [--png proof.png] [--rate 48000] [--seed N] [--json]
+  sona render <file.sona | -e "code" | --preset NAME> [-o out.wav] [--png proof.png] [--var k=v] [--rate 48000] [--seed N] [--json]
+  sona reverse <input.wav> [-o out.sona] [--wav rec.wav] [--png diff.png] [--iters 48] [--json]
+  sona mutate <patch.sona> [--count 6] [-o out_dir] [--png]
   sona inspect <file.wav> [--png proof.png] [--json]
-  sona compare <reference.wav> <candidate.wav> [--json]
+  sona compare <reference.wav> <candidate.wav> [--png diff.png] [--json]
   sona presets [NAME | --json]
   sona check <file.sona>
   sona batch <dir> -o <out_dir> [--png]
