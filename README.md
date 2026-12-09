@@ -5,7 +5,7 @@
 Zero external crates. Zero Python. Zero ffmpeg. Zero GPU. Zero cloud APIs.  
 Write a few lines of Unix-pipe `.sona` audio code and render studio-mastered stereo WAVs in milliseconds — complete with **ITU-R BS.1770 LUFS loudness telemetry**, **automated QA verdicts**, and **pure-Rust spectrogram + waveform PNG visual proofs** so coding agents can *see* and iterate on their own sound design.
 
-Ships as a single **572 KB** safe-Rust binary (`#![forbid(unsafe_code)]`) with **CLI**, **MCP server**, **Agent Skill (`SKILL.md`)**, and an **embedded interactive Web Studio**.
+Ships as a single **572 KB** safe-Rust binary (`#![forbid(unsafe_code)]`) with **CLI**, **MCP server**, **Agent Skill (`SKILL.md`)**, an **embedded interactive Web Studio**, and a **227 KB zero-dependency WebAssembly build (`web/sona.wasm`)** for zero-install browser playgrounds.
 
 ![sona Web Studio](docs/studio_preview.png)
 
@@ -64,6 +64,29 @@ sona studio --port 4410
 ```
 
 No Node, npm, or build step required — the entire dark studio UI (16 presets, live `.sona` editor, scrubbable stereo waveform, real-time Web Audio FFT analyzer, acoustic QA telemetry, and one-click WAV/PNG export) is embedded directly inside the single binary.
+
+### Zero-Install WebAssembly Playground (227 KB, 100% Client-Side)
+
+The entire `sona` engine (DSL compiler, DSP, LUFS QA, WAV, and PNG spectrogram renderer) also compiles to **`web/sona.wasm` (227 KB, zero crates, zero `wasm-bindgen`)** with URL-shareable patches (`#patch=...`) and ready-to-enable GitHub Pages CI (`.github/workflows/pages.yml`):
+
+```bash
+# Build web/sona.wasm
+./scripts/build-wasm.sh        # or .\scripts\build-wasm.ps1 on Windows
+
+# Use directly in any browser app (no bundler required)
+```
+
+```js
+import { loadSona } from './web/sona-wasm.js';
+
+const sona = await loadSona('./web/sona.wasm');
+const out = sona.render({
+  code: 'bell(E6) |> reverb(room=0.5, mix=0.3) |> normalize(-14LUFS) |> limit(-1dB)',
+  sample_rate: 44100,
+  seed: 42,
+});
+console.log(out.analysis.verdict, out.analysis.integrated_lufs); // "pass", -14
+```
 
 ---
 

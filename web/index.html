@@ -1,0 +1,752 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>sona — Zero-Install WebAssembly Audio Studio</title>
+<meta name="description" content="Pure-Rust procedural audio, SFX & music synthesis engine running 100% client-side in 227 KB of WebAssembly." />
+<style>
+  :root {
+    --bg: #080a0f;
+    --panel: #0e1118;
+    --panel-2: #141824;
+    --border: #1f2637;
+    --border-hi: #303b54;
+    --text: #e6edf7;
+    --muted: #8291ab;
+    --dim: #546179;
+    --mint: #38e0c4;
+    --mint-dim: rgba(56, 224, 196, 0.14);
+    --violet: #a86cff;
+    --amber: #f5b642;
+    --red: #ff5c77;
+    --mono: "JetBrains Mono", "Cascadia Code", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 13px; overflow: hidden; }
+
+  .app { display: grid; grid-template-rows: 52px 1fr; height: 100vh; }
+
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 16px; background: var(--panel); border-bottom: 1px solid var(--border); gap: 12px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand-mark {
+    width: 10px; height: 22px; background: var(--mint); border-radius: 2px;
+    box-shadow: 0 0 14px rgba(56, 224, 196, 0.45);
+  }
+  .brand-name { font-family: var(--mono); font-weight: 700; font-size: 16px; letter-spacing: 0.12em; }
+  .brand-tag {
+    font-family: var(--mono); font-size: 10px; color: var(--mint);
+    padding: 2px 8px; border: 1px solid rgba(56, 224, 196, 0.35);
+    background: var(--mint-dim); border-radius: 99px;
+  }
+
+  .transport { display: flex; align-items: center; gap: 7px; }
+  .control-group {
+    display: flex; align-items: center; gap: 6px; padding: 4px 8px;
+    background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+    font-family: var(--mono); font-size: 11px; color: var(--muted);
+  }
+  .control-group select, .control-group input {
+    background: transparent; border: none; color: var(--text);
+    font-family: var(--mono); font-size: 11px; outline: none;
+  }
+  .control-group input[type="number"] { width: 56px; }
+  .control-group select option { background: var(--panel-2); color: var(--text); }
+
+  button {
+    font-family: var(--mono); font-size: 11px; font-weight: 600;
+    cursor: pointer; border-radius: 6px; border: 1px solid var(--border-hi);
+    background: var(--panel-2); color: var(--text); padding: 7px 10px;
+    transition: all 0.12s ease; display: inline-flex; align-items: center; gap: 6px;
+  }
+  button:hover { border-color: var(--mint); color: #fff; }
+  button:active { transform: translateY(1px); }
+  button.primary {
+    background: var(--mint); color: #051614; border-color: var(--mint);
+    box-shadow: 0 0 18px rgba(56, 224, 196, 0.25);
+  }
+  button.primary:hover { background: #5cf0d7; border-color: #5cf0d7; color: #041210; }
+  button.active-toggle { background: var(--mint-dim); border-color: var(--mint); color: var(--mint); }
+  button.icon-btn { padding: 4px 7px; font-size: 11px; }
+
+  .main { display: grid; grid-template-columns: 248px 1fr 480px; min-height: 0; }
+
+  .sidebar {
+    background: var(--panel); border-right: 1px solid var(--border);
+    display: flex; flex-direction: column; min-height: 0;
+  }
+  .sidebar-head { padding: 12px 12px 8px; border-bottom: 1px solid var(--border); }
+  .section-label {
+    font-family: var(--mono); font-size: 10px; font-weight: 700; letter-spacing: 0.1em;
+    color: var(--dim); text-transform: uppercase; margin-bottom: 8px;
+  }
+  .cat-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+  .cat-tab {
+    padding: 3px 7px; font-size: 10px; border-radius: 4px; border: 1px solid var(--border);
+    background: transparent; color: var(--muted);
+  }
+  .cat-tab.active { background: var(--mint-dim); border-color: var(--mint); color: var(--mint); }
+
+  .preset-list { overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 4px; flex: 1; }
+  .preset-item {
+    text-align: left; padding: 9px 10px; border-radius: 6px;
+    border: 1px solid transparent; background: transparent; color: var(--text);
+    display: flex; flex-direction: column; gap: 3px; width: 100%;
+  }
+  .preset-item:hover { background: var(--panel-2); border-color: var(--border); }
+  .preset-item.active { background: rgba(56, 224, 196, 0.08); border-color: rgba(56, 224, 196, 0.45); }
+  .preset-top { display: flex; justify-content: space-between; align-items: center; width: 100%; }
+  .preset-name { font-family: var(--mono); font-size: 12px; font-weight: 600; color: var(--text); }
+  .preset-item.active .preset-name { color: var(--mint); }
+  .preset-cat {
+    font-family: var(--mono); font-size: 9px; text-transform: uppercase;
+    padding: 1px 5px; border-radius: 3px; background: var(--bg); color: var(--muted);
+    border: 1px solid var(--border);
+  }
+  .preset-desc { font-family: var(--sans); font-size: 11px; color: var(--muted); font-weight: 400; line-height: 1.35; }
+
+  .editor-pane { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--border); }
+  .pane-bar {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--border);
+    gap: 8px; flex-wrap: wrap;
+  }
+  .patch-title { font-family: var(--mono); font-size: 12px; color: var(--text); font-weight: 600; }
+  .snippets { display: flex; gap: 4px; flex-wrap: wrap; }
+  .chip {
+    font-family: var(--mono); font-size: 10px; padding: 3px 7px;
+    border-radius: 4px; border: 1px solid var(--border); background: var(--bg); color: var(--muted);
+  }
+  .chip:hover { border-color: var(--mint); color: var(--mint); }
+
+  .editor-wrap { position: relative; flex: 1; display: grid; grid-template-columns: 44px 1fr; min-height: 0; background: #0a0c12; }
+  .gutter {
+    padding: 14px 8px 14px 0; text-align: right; font-family: var(--mono); font-size: 12.5px;
+    line-height: 1.6; color: var(--dim); background: #090b10; border-right: 1px solid var(--border);
+    user-select: none; overflow: hidden;
+  }
+  #code-editor {
+    width: 100%; height: 100%; resize: none; border: none; outline: none;
+    background: transparent; color: #dbe7f7; font-family: var(--mono); font-size: 12.5px;
+    line-height: 1.6; padding: 14px 16px; tab-size: 2; white-space: pre; overflow: auto;
+  }
+
+  .status-bar {
+    padding: 8px 14px; font-family: var(--mono); font-size: 11px;
+    background: var(--panel); border-top: 1px solid var(--border);
+    display: flex; justify-content: space-between; align-items: center; gap: 10px;
+  }
+  .status-ok { color: var(--mint); }
+  .status-err { color: var(--red); }
+
+  .cockpit { display: flex; flex-direction: column; min-height: 0; background: var(--bg); overflow-y: auto; }
+  .cockpit-tabs {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--border);
+  }
+  .tab-group { display: flex; gap: 4px; }
+  .tab-btn { padding: 5px 9px; font-size: 10.5px; background: transparent; border-color: transparent; color: var(--muted); }
+  .tab-btn.active { background: var(--panel-2); border-color: var(--border-hi); color: var(--text); }
+
+  .qa-badge {
+    font-family: var(--mono); font-size: 10px; font-weight: 700; padding: 3px 8px;
+    border-radius: 4px; letter-spacing: 0.08em;
+  }
+  .qa-pass { background: rgba(56, 224, 196, 0.14); color: var(--mint); border: 1px solid rgba(56, 224, 196, 0.4); }
+  .qa-warn { background: rgba(245, 182, 66, 0.14); color: var(--amber); border: 1px solid rgba(245, 182, 66, 0.4); }
+  .qa-fail { background: rgba(255, 92, 119, 0.14); color: var(--red); border: 1px solid rgba(255, 92, 119, 0.4); }
+
+  .cockpit-body { padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+  .card-title {
+    display: flex; justify-content: space-between; align-items: center;
+    font-family: var(--mono); font-size: 10px; letter-spacing: 0.09em;
+    color: var(--muted); text-transform: uppercase; margin-bottom: 8px;
+  }
+
+  canvas { width: 100%; display: block; border-radius: 5px; background: #07090e; border: 1px solid #181e2c; }
+  #wave-canvas { height: 128px; cursor: pointer; }
+  #fft-canvas { height: 112px; }
+  #proof-img { width: 100%; border-radius: 6px; border: 1px solid var(--border-hi); display: block; }
+
+  .metrics-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .metric { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px 9px; }
+  .metric-k { font-family: var(--mono); font-size: 9.5px; color: var(--dim); text-transform: uppercase; letter-spacing: 0.06em; }
+  .metric-v { font-family: var(--mono); font-size: 14px; font-weight: 700; color: var(--text); margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .metric-v.accent { color: var(--mint); }
+  .metric-v.bad { color: var(--red); }
+
+  .bands { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; align-items: end; height: 84px; padding-top: 8px; }
+  .band { display: flex; flex-direction: column; align-items: center; gap: 4px; height: 100%; justify-content: flex-end; }
+  .band-bar-wrap { width: 100%; height: 54px; background: var(--bg); border: 1px solid var(--border); border-radius: 3px; display: flex; align-items: flex-end; overflow: hidden; }
+  .band-bar { width: 100%; background: linear-gradient(180deg, var(--mint), #1a6d68); transition: height 0.25s ease; }
+  .band-lbl { font-family: var(--mono); font-size: 9px; color: var(--dim); }
+  .band-db { font-family: var(--mono); font-size: 9px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+  .qa-notes { display: flex; flex-direction: column; gap: 4px; }
+  .qa-note {
+    font-family: var(--mono); font-size: 11px; line-height: 1.45;
+    padding: 7px 9px; border-radius: 5px; background: var(--bg); border-left: 3px solid var(--mint);
+    color: var(--text);
+  }
+  .hidden { display: none !important; }
+  @media (max-width: 1180px) { .main { grid-template-columns: 210px 1fr 400px; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark"></div>
+      <div class="brand-name">SONA</div>
+      <span class="brand-tag" id="wasm-badge">LOADING WASM...</span>
+    </div>
+    <div class="transport">
+      <div class="control-group">
+        <span>RATE</span>
+        <select id="sample-rate">
+          <option value="44100" selected>44.1 kHz</option>
+          <option value="48000">48.0 kHz</option>
+          <option value="22050">22.05 kHz</option>
+        </select>
+      </div>
+      <div class="control-group">
+        <span>SEED</span>
+        <input id="seed-input" type="number" value="42" min="0" />
+        <button class="icon-btn" id="btn-rand-seed" title="Randomize Seed">RNG</button>
+      </div>
+      <button class="primary" id="btn-render" title="Ctrl+Enter">RENDER + PLAY</button>
+      <button id="btn-stop">STOP</button>
+      <button id="btn-loop">LOOP</button>
+      <button id="btn-share" title="Copy URL with this patch embedded">SHARE LINK</button>
+      <button id="btn-dl-wav">WAV</button>
+      <button id="btn-dl-png">PNG</button>
+    </div>
+  </header>
+
+  <div class="main">
+    <aside class="sidebar">
+      <div class="sidebar-head">
+        <div class="section-label">Preset Library (16)</div>
+        <div class="cat-tabs" id="cat-tabs">
+          <button class="cat-tab active" data-cat="all">ALL</button>
+          <button class="cat-tab" data-cat="ui">UI</button>
+          <button class="cat-tab" data-cat="game">GAME</button>
+          <button class="cat-tab" data-cat="music">MUSIC</button>
+          <button class="cat-tab" data-cat="ambient">AMBIENT</button>
+        </div>
+      </div>
+      <div class="preset-list" id="preset-list"></div>
+    </aside>
+
+    <section class="editor-pane">
+      <div class="pane-bar">
+        <span class="patch-title" id="active-title">ui-confirm.sona</span>
+        <div class="snippets">
+          <button class="chip" data-snip="|> lpf(1800Hz, q=1.2)">+ lpf</button>
+          <button class="chip" data-snip="|> ladder(cutoff=1600Hz, res=0.45)">+ ladder</button>
+          <button class="chip" data-snip="|> chorus(rate=1.2Hz, depth=4ms, mix=0.35)">+ chorus</button>
+          <button class="chip" data-snip="|> delay(time=180ms, feedback=0.35, mix=0.28, pingpong=true)">+ delay</button>
+          <button class="chip" data-snip="|> reverb(room=0.55, damp=0.4, mix=0.3)">+ reverb</button>
+          <button class="chip" data-snip="|> bitcrush(bits=8, rate=11025Hz)">+ crush</button>
+        </div>
+      </div>
+      <div class="editor-wrap">
+        <div class="gutter" id="gutter">1</div>
+        <textarea id="code-editor" spellcheck="false"></textarea>
+      </div>
+      <div class="status-bar">
+        <span id="status-msg" class="status-ok">Initializing client-side Rust WASM engine...</span>
+        <span id="render-stats" style="color:var(--muted)">—</span>
+      </div>
+    </section>
+
+    <aside class="cockpit">
+      <div class="cockpit-tabs">
+        <div class="tab-group">
+          <button class="tab-btn active" data-view="live">LIVE SCOPE</button>
+          <button class="tab-btn" data-view="proof">PROOF PNG</button>
+        </div>
+        <span id="qa-badge" class="qa-badge qa-pass">QA PASS</span>
+      </div>
+
+      <div class="cockpit-body">
+        <div id="view-live" style="display:flex;flex-direction:column;gap:12px;">
+          <div class="card">
+            <div class="card-title">
+              <span>STEREO WAVEFORM (CLICK TO PLAY/SEEK)</span>
+              <span id="time-readout" style="color:var(--mint)">0.00s / 0.00s</span>
+            </div>
+            <canvas id="wave-canvas" width="900" height="256"></canvas>
+          </div>
+
+          <div class="card">
+            <div class="card-title">
+              <span>REAL-TIME FFT SPECTRUM</span>
+              <span style="color:var(--dim)">100% CLIENT-SIDE WASM + WEB AUDIO</span>
+            </div>
+            <canvas id="fft-canvas" width="900" height="224"></canvas>
+          </div>
+        </div>
+
+        <div id="view-proof" class="card hidden">
+          <div class="card-title">
+            <span>PURE-RUST ACOUSTIC PROOF (GENERATED IN WASM)</span>
+            <span style="color:var(--mint)">1120 × 580</span>
+          </div>
+          <img id="proof-img" alt="Acoustic spectrogram and waveform proof" />
+        </div>
+
+        <div class="metrics-grid">
+          <div class="metric"><div class="metric-k">Integrated</div><div class="metric-v accent" id="m-lufs">—</div></div>
+          <div class="metric"><div class="metric-k">True Peak</div><div class="metric-v" id="m-peak">—</div></div>
+          <div class="metric"><div class="metric-k">Centroid</div><div class="metric-v" id="m-cent">—</div></div>
+          <div class="metric"><div class="metric-k">Crest Factor</div><div class="metric-v" id="m-crest">—</div></div>
+          <div class="metric"><div class="metric-k">Stereo Corr</div><div class="metric-v" id="m-corr">—</div></div>
+          <div class="metric"><div class="metric-k">Clipping</div><div class="metric-v" id="m-clip">0</div></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>6-BAND SPECTRAL BALANCE</span>
+            <span style="color:var(--dim)">20 HZ — 20 KHZ</span>
+          </div>
+          <div class="bands" id="band-meters"></div>
+        </div>
+
+        <div class="qa-notes" id="qa-notes"></div>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<script type="module">
+import { loadSona } from './sona-wasm.js';
+
+const state = {
+  sona: null,
+  presets: [],
+  activeCat: 'all',
+  activePreset: null,
+  lastResult: null,
+  loop: false,
+  audioCtx: null,
+  audioBuffer: null,
+  sourceNode: null,
+  analyser: null,
+  playing: false,
+  playStartCtxTime: 0,
+  playOffset: 0,
+  rafId: null,
+};
+
+const el = (id) => document.getElementById(id);
+const editor = el('code-editor');
+const gutter = el('gutter');
+
+function updateGutter() {
+  const lines = editor.value.split('\n').length;
+  let s = '';
+  for (let i = 1; i <= lines; i++) s += i + '\n';
+  gutter.textContent = s;
+  gutter.scrollTop = editor.scrollTop;
+}
+editor.addEventListener('input', updateGutter);
+editor.addEventListener('scroll', () => { gutter.scrollTop = editor.scrollTop; });
+editor.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+    e.preventDefault();
+    renderAndPlay(true);
+  }
+});
+
+function base64ToBytes(b64) {
+  const bin = atob(b64);
+  const arr = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  return arr;
+}
+
+function encodePatchHash(code, seed, rate) {
+  const payload = JSON.stringify({ c: code, s: seed, r: rate });
+  const bytes = new TextEncoder().encode(payload);
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return '#patch=' + btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function decodePatchHash() {
+  const h = location.hash || '';
+  if (!h.startsWith('#patch=')) return null;
+  try {
+    let b64 = h.slice(7).replace(/-/g, '+').replace(/_/g, '/');
+    while (b64.length % 4) b64 += '=';
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    return null;
+  }
+}
+
+async function boot() {
+  try {
+    state.sona = await loadSona('./sona.wasm');
+    const kb = (state.sona.wasmBytes / 1024).toFixed(0);
+    el('wasm-badge').textContent = `WASM v${state.sona.version()} · ${kb} KB · CLIENT-SIDE`;
+    state.presets = state.sona.presets();
+    renderPresetList();
+
+    const shared = decodePatchHash();
+    if (shared && typeof shared.c === 'string') {
+      el('active-title').textContent = 'shared-patch.sona';
+      editor.value = shared.c;
+      if (shared.s) el('seed-input').value = shared.s;
+      if (shared.r) el('sample-rate').value = String(shared.r);
+      updateGutter();
+      await renderAndPlay(false);
+    } else if (state.presets.length > 0) {
+      selectPreset(state.presets[0], false);
+    }
+  } catch (err) {
+    el('wasm-badge').textContent = 'WASM LOAD ERROR';
+    el('status-msg').className = 'status-err';
+    el('status-msg').textContent = 'Failed to load sona.wasm: ' + err.message;
+  }
+}
+
+function renderPresetList() {
+  const list = el('preset-list');
+  list.innerHTML = '';
+  const filtered = state.activeCat === 'all'
+    ? state.presets
+    : state.presets.filter(p => p.category === state.activeCat);
+
+  for (const p of filtered) {
+    const btn = document.createElement('button');
+    btn.className = 'preset-item' + (state.activePreset?.name === p.name ? ' active' : '');
+    btn.innerHTML = `
+      <div class="preset-top">
+        <span class="preset-name">${p.name}</span>
+        <span class="preset-cat">${p.category}</span>
+      </div>
+      <div class="preset-desc">${p.description}</div>
+    `;
+    btn.onclick = () => selectPreset(p, true);
+    list.appendChild(btn);
+  }
+}
+
+function selectPreset(preset, autoplay) {
+  state.activePreset = preset;
+  el('active-title').textContent = preset.name + '.sona';
+  editor.value = preset.code.trim() + '\n';
+  updateGutter();
+  renderPresetList();
+  renderAndPlay(autoplay);
+}
+
+async function renderAndPlay(autoplay) {
+  if (!state.sona) return;
+  const status = el('status-msg');
+  const data = state.sona.render({
+    code: editor.value,
+    title: state.activePreset ? state.activePreset.name : 'CUSTOM PATCH',
+    sample_rate: parseInt(el('sample-rate').value, 10),
+    seed: parseInt(el('seed-input').value || '42', 10),
+  });
+
+  if (data.error) {
+    status.className = 'status-err';
+    status.textContent = data.error;
+    return;
+  }
+
+  state.lastResult = data;
+  const a = data.analysis;
+  status.className = 'status-ok';
+  status.textContent = `Compiled in browser WASM — ${a.duration_sec.toFixed(2)}s @ ${a.sample_rate} Hz`;
+  el('render-stats').textContent = `${data.render_ms.toFixed(1)} ms | ${(data.wav_bytes / 1024).toFixed(1)} KB WAV`;
+
+  updateTelemetry(a);
+  el('proof-img').src = 'data:image/png;base64,' + data.png_base64;
+  drawWaveform(0);
+
+  if (!state.audioCtx) {
+    state.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  }
+  const wavBytes = base64ToBytes(data.wav_base64);
+  state.audioBuffer = await state.audioCtx.decodeAudioData(wavBytes.buffer.slice(0));
+  el('time-readout').textContent = `0.00s / ${state.audioBuffer.duration.toFixed(2)}s`;
+
+  if (autoplay) playFrom(0);
+}
+
+function stopAudio() {
+  if (state.sourceNode) {
+    try { state.sourceNode.stop(); } catch {}
+    state.sourceNode.disconnect();
+    state.sourceNode = null;
+  }
+  state.playing = false;
+  if (state.rafId) cancelAnimationFrame(state.rafId);
+  drawWaveform(0);
+}
+
+async function playFrom(offsetSec) {
+  if (!state.audioBuffer || !state.audioCtx) return;
+  stopAudio();
+  if (state.audioCtx.state === 'suspended') await state.audioCtx.resume();
+
+  const src = state.audioCtx.createBufferSource();
+  src.buffer = state.audioBuffer;
+  src.loop = state.loop;
+
+  const analyser = state.audioCtx.createAnalyser();
+  analyser.fftSize = 2048;
+  analyser.smoothingTimeConstant = 0.78;
+
+  src.connect(analyser);
+  analyser.connect(state.audioCtx.destination);
+
+  const clamped = Math.max(0, Math.min(offsetSec, state.audioBuffer.duration - 0.01));
+  src.start(0, clamped);
+  state.sourceNode = src;
+  state.analyser = analyser;
+  state.playing = true;
+  state.playOffset = clamped;
+  state.playStartCtxTime = state.audioCtx.currentTime;
+
+  src.onended = () => {
+    if (state.sourceNode === src && !state.loop) {
+      state.playing = false;
+      drawWaveform(0);
+      el('time-readout').textContent = `0.00s / ${state.audioBuffer.duration.toFixed(2)}s`;
+    }
+  };
+  animateScope();
+}
+
+function animateScope() {
+  if (!state.playing || !state.audioBuffer || !state.analyser) return;
+  const dur = state.audioBuffer.duration;
+  let elapsed = state.playOffset + (state.audioCtx.currentTime - state.playStartCtxTime);
+  if (state.loop) elapsed = elapsed % dur;
+  const frac = Math.min(1, elapsed / Math.max(dur, 0.001));
+  el('time-readout').textContent = `${elapsed.toFixed(2)}s / ${dur.toFixed(2)}s`;
+  drawWaveform(frac);
+  drawLiveFFT();
+  state.rafId = requestAnimationFrame(animateScope);
+}
+
+function drawWaveform(playFrac) {
+  const canvas = el('wave-canvas');
+  const ctx = canvas.getContext('2d');
+  const w = canvas.width, h = canvas.height;
+  ctx.fillStyle = '#07090e';
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.strokeStyle = 'rgba(130, 145, 171, 0.14)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(0, h / 2); ctx.lineTo(w, h / 2);
+  ctx.moveTo(0, h * 0.25); ctx.lineTo(w, h * 0.25);
+  ctx.moveTo(0, h * 0.75); ctx.lineTo(w, h * 0.75);
+  ctx.stroke();
+
+  if (!state.lastResult) return;
+  const pl = state.lastResult.peaks_l;
+  const pr = state.lastResult.peaks_r;
+  const n = pl.length;
+  const mid = h / 2;
+  const amp = h * 0.44;
+
+  for (let i = 0; i < n; i++) {
+    const x = (i / n) * w;
+    const bw = Math.max(1.5, w / n - 0.5);
+    const hr = pr[i] * amp;
+    ctx.fillStyle = 'rgba(168, 108, 255, 0.55)';
+    ctx.fillRect(x, mid - hr, bw, hr * 2);
+    const hl = pl[i] * amp;
+    ctx.fillStyle = 'rgba(56, 224, 196, 0.85)';
+    ctx.fillRect(x, mid - hl, bw, hl * 2);
+  }
+
+  const onsets = state.lastResult.analysis.onsets_ms || [];
+  const durMs = Math.max(1, state.lastResult.analysis.duration_sec * 1000);
+  ctx.fillStyle = '#f5b642';
+  for (const ms of onsets) ctx.fillRect((ms / durMs) * w, 0, 2, 12);
+
+  if (playFrac > 0) {
+    const px = playFrac * w;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(px, 0); ctx.lineTo(px, h);
+    ctx.stroke();
+  }
+}
+
+function drawLiveFFT() {
+  const canvas = el('fft-canvas');
+  const ctx = canvas.getContext('2d');
+  const w = canvas.width, h = canvas.height;
+  ctx.fillStyle = '#07090e';
+  ctx.fillRect(0, 0, w, h);
+  if (!state.analyser) return;
+
+  const bins = state.analyser.frequencyBinCount;
+  const freqData = new Uint8Array(bins);
+  state.analyser.getByteFrequencyData(freqData);
+
+  const bars = 96;
+  for (let i = 0; i < bars; i++) {
+    const f0 = Math.floor(Math.pow(i / bars, 2.0) * (bins * 0.72));
+    const f1 = Math.max(f0 + 1, Math.floor(Math.pow((i + 1) / bars, 2.0) * (bins * 0.72)));
+    let peak = 0;
+    for (let k = f0; k < f1 && k < bins; k++) if (freqData[k] > peak) peak = freqData[k];
+    const bh = (peak / 255) * (h - 14);
+    const x = (i / bars) * w;
+    const bw = (w / bars) - 2;
+    const grad = ctx.createLinearGradient(0, h - bh, 0, h);
+    grad.addColorStop(0, '#38e0c4');
+    grad.addColorStop(0.55, '#6b7cff');
+    grad.addColorStop(1, '#261a4a');
+    ctx.fillStyle = grad;
+    ctx.fillRect(x, h - bh, Math.max(2, bw), bh);
+  }
+}
+
+function updateTelemetry(a) {
+  const badge = el('qa-badge');
+  badge.className = 'qa-badge qa-' + a.verdict;
+  badge.textContent = 'QA ' + a.verdict.toUpperCase();
+
+  el('m-lufs').textContent = a.integrated_lufs.toFixed(1) + ' LUFS';
+  el('m-peak').textContent = a.peak_dbfs.toFixed(1) + ' dBFS';
+  el('m-cent').textContent = Math.round(a.spectral_centroid_hz) + ' Hz';
+  el('m-crest').textContent = a.crest_factor_db.toFixed(1) + ' dB';
+  el('m-corr').textContent = (a.stereo_correlation >= 0 ? '+' : '') + a.stereo_correlation.toFixed(2);
+  const clipEl = el('m-clip');
+  clipEl.textContent = String(a.clipping_samples);
+  clipEl.className = 'metric-v ' + (a.clipping_samples > 0 ? 'bad' : 'accent');
+
+  const bands = [
+    ['SUB', a.bands_db.sub_20_60hz],
+    ['BASS', a.bands_db.bass_60_250hz],
+    ['LMID', a.bands_db.low_mid_250_500hz],
+    ['MID', a.bands_db.mid_500_2khz],
+    ['HMID', a.bands_db.high_mid_2k_6khz],
+    ['AIR', a.bands_db.air_6k_20khz],
+  ];
+  const bm = el('band-meters');
+  bm.innerHTML = '';
+  for (const [label, db] of bands) {
+    const pct = Math.max(4, Math.min(100, ((db + 80) / 72) * 100));
+    bm.innerHTML += `
+      <div class="band">
+        <div class="band-db">${db <= -100 ? '-inf' : db.toFixed(0)}</div>
+        <div class="band-bar-wrap"><div class="band-bar" style="height:${pct}%"></div></div>
+        <div class="band-lbl">${label}</div>
+      </div>
+    `;
+  }
+
+  const notes = el('qa-notes');
+  notes.innerHTML = '';
+  for (const n of a.notes) {
+    const div = document.createElement('div');
+    div.className = 'qa-note';
+    if (n.startsWith('FAIL')) div.style.borderLeftColor = 'var(--red)';
+    else if (n.startsWith('WARN')) div.style.borderLeftColor = 'var(--amber)';
+    div.textContent = n;
+    notes.appendChild(div);
+  }
+}
+
+el('btn-render').onclick = () => renderAndPlay(true);
+el('btn-stop').onclick = stopAudio;
+el('btn-loop').onclick = () => {
+  state.loop = !state.loop;
+  el('btn-loop').classList.toggle('active-toggle', state.loop);
+  if (state.sourceNode) state.sourceNode.loop = state.loop;
+};
+el('btn-rand-seed').onclick = () => {
+  el('seed-input').value = Math.floor(Math.random() * 99999);
+  renderAndPlay(true);
+};
+el('btn-share').onclick = async () => {
+  const hash = encodePatchHash(editor.value, parseInt(el('seed-input').value || '42', 10), parseInt(el('sample-rate').value, 10));
+  history.replaceState(null, '', hash);
+  try {
+    await navigator.clipboard.writeText(location.href);
+    el('btn-share').textContent = 'COPIED!';
+    setTimeout(() => { el('btn-share').textContent = 'SHARE LINK'; }, 1400);
+  } catch {
+    el('status-msg').textContent = 'URL hash updated — copy address bar to share patch.';
+  }
+};
+
+el('wave-canvas').onclick = (e) => {
+  if (!state.audioBuffer) return;
+  const rect = e.target.getBoundingClientRect();
+  const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+  playFrom(frac * state.audioBuffer.duration);
+};
+
+el('btn-dl-wav').onclick = () => {
+  if (!state.lastResult) return;
+  const bytes = base64ToBytes(state.lastResult.wav_base64);
+  downloadBlob(new Blob([bytes], { type: 'audio/wav' }), (state.activePreset?.name || 'sona') + '.wav');
+};
+el('btn-dl-png').onclick = () => {
+  if (!state.lastResult) return;
+  const bytes = base64ToBytes(state.lastResult.png_base64);
+  downloadBlob(new Blob([bytes], { type: 'image/png' }), (state.activePreset?.name || 'sona') + '-proof.png');
+};
+
+function downloadBlob(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+document.querySelectorAll('.cat-tab').forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll('.cat-tab').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    state.activeCat = btn.dataset.cat;
+    renderPresetList();
+  };
+});
+
+document.querySelectorAll('.tab-btn').forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    const v = btn.dataset.view;
+    el('view-live').classList.toggle('hidden', v !== 'live');
+    el('view-proof').classList.toggle('hidden', v !== 'proof');
+  };
+});
+
+document.querySelectorAll('.chip').forEach(btn => {
+  btn.onclick = () => {
+    editor.value = editor.value.trimEnd() + '\n  ' + btn.dataset.snip + '\n';
+    updateGutter();
+    editor.focus();
+  };
+});
+
+boot();
+</script>
+</body>
+</html>
