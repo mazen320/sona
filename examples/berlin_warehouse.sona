@@ -1,0 +1,294 @@
+# Berlin Warehouse — Full 36-Bar Dark Acid Techno Track (~63.5s @ 136 BPM)
+# Key: F Phrygian (F - Gb - Ab - Bb - C - Db - Eb)
+# Structure: Intro (4) -> Build 1 (4) -> Drop 1 (8) -> Breakdown (4) -> Build 2 (4) -> Peak Drop 2 (8) -> DJ Outro (4)
+
+duration 4b
+bpm 136
+seed 909
+
+param acid_cutoff = 1900Hz (280Hz..5200Hz)
+param acid_res = 0.58 (0.15..0.78)
+param rumble_lvl = -6dB (-18dB..0dB)
+param dub_space = 0.42 (0.1..0.65)
+
+# ==============================================================================
+# 1. WAREHOUSE 909 DRUM KIT + SIDECHAINED TECHNO RUMBLE
+# ==============================================================================
+let kick_909 = kick(168Hz, 42Hz, 128ms, punch=0.92)
+  |> trim(0s, 200ms)
+  |> drive(1.75)
+  |> lpf(3800Hz)
+  |> gain(-4.5dB)
+
+let kick_4bar = repeat(16, 1b, kick_909) |> trim(0s, 16b)
+
+# Authentic Berghain Techno Rumble: reverb-smeared sub of the kick, sidechained back to the dry kick!
+let rumble_4bar = kick_4bar
+  |> reverb(room=0.68, damp=0.78, mix=0.92)
+  |> lpf(135Hz, q=1.1)
+  |> hpf(34Hz)
+  |> drive(1.6)
+  |> sidechain(kick_4bar, threshold=-24dB, ratio=10, attack=2ms, release=115ms)
+  |> gain(rumble_lvl)
+
+let clap_909 = snare(tone=230Hz, snappy=0.78, decay=115ms)
+  |> trim(0s, 180ms)
+  |> hpf(260Hz)
+  |> lpf(7200Hz)
+  |> reverb(room=0.45, damp=0.5, mix=0.26)
+  |> gain(-4.5dB)
+
+let hat_cl = hat(decay=34ms, metallic=0.92)
+  |> trim(0s, 75ms)
+  |> hpf(5400Hz)
+  |> lpf(11800Hz)
+  |> gain(-8.5dB)
+
+let hat_op = hat(decay=150ms, metallic=0.92)
+  |> trim(0s, 195ms)
+  |> hpf(4800Hz)
+  |> lpf(11200Hz)
+  |> width(1.25)
+  |> gain(-7.5dB)
+
+let metal_perc = modal(540Hz, material=metal, decay=70ms, strike=0.92)
+  |> trim(0s, 110ms)
+  |> bpf(1450Hz, q=1.6)
+  |> pan(-0.32)
+  |> gain(-8dB)
+
+let rim_dark = modal(820Hz, material=ceramic, decay=45ms, strike=0.88)
+  |> trim(0s, 80ms)
+  |> hpf(500Hz)
+  |> pan(0.35)
+  |> gain(-9dB)
+
+let cymbal_wash = hat(decay=680ms, metallic=0.96)
+  |> bpf(5800Hz, q=0.9)
+  |> lpf(10200Hz)
+  |> env(attack=10ms, decay=1.1s, sustain=0.0, release=200ms)
+  |> reverb(room=0.75, damp=0.45, mix=0.52)
+  |> width(1.5)
+  |> gain(-11dB)
+
+# ==============================================================================
+# 2. HYPNOTIC 303 ACID LINE (F Phrygian rolling 16th-note sequence)
+# ==============================================================================
+let acid_bar_a = seq(
+  "F2 F2 G#2 F2  C3 F2 F#2 F2  F2 D#2 F2 G#2  C3 . F#2 F2",
+  step=0.25b, synth="saw", gate=0.68, swing=0.12, humanize=2ms
+) |> trim(0s, 4b)
+
+let acid_bar_b = seq(
+  "F2 F2 C3 F2  G#2 F2 F#2 G#2  C3 F2 D#3 C3  G#2 F#2 F2 .",
+  step=0.25b, synth="saw", gate=0.72, swing=0.12, humanize=2ms
+) |> trim(0s, 4b)
+
+let acid_4bar_raw = mix(
+  at(0b,  acid_bar_a),
+  at(4b,  acid_bar_a),
+  at(8b,  acid_bar_b),
+  at(12b, acid_bar_a)
+) |> hpf(95Hz) |> drive(2.1)
+
+let acid_4bar = acid_4bar_raw
+  |> ladder(cutoff=lfo(0.25Hz, 480Hz, acid_cutoff, shape=tri), res=acid_res)
+  |> delay(time=0.75b, feedback=0.34, mix=0.26, pingpong=true)
+  |> reverb(room=0.45, damp=0.5, mix=0.2)
+  |> gain(-1.5dB)
+
+# ==============================================================================
+# 3. DARK DUB-TECHNO CHORD STABS & HAUNTING WAREHOUSE PAD
+# ==============================================================================
+let dub_stab_hit = pad("F3+G#3+C4+D#4+G4", detune=14, voices=4)
+  |> trim(0s, 320ms)
+  |> env(attack=4ms, decay=170ms, sustain=0.0, release=90ms)
+  |> ladder(cutoff=1900Hz, res=0.48)
+  |> hpf(220Hz)
+  |> delay(time=0.75b, feedback=0.54, mix=0.48, pingpong=true)
+  |> reverb(room=0.78, damp=0.42, mix=dub_space)
+  |> width(1.5)
+  |> gain(-2dB)
+
+let dub_stabs_4bar = mix(
+  at(0b,   dub_stab_hit),
+  at(6.5b, dub_stab_hit |> gain(-2.5dB)),
+  at(12b,  dub_stab_hit |> gain(-1dB))
+) |> trim(0s, 16b)
+
+let dark_pad_4bar = mix(
+  at(0b,  pad("F3+G#3+C4+G4", detune=15, voices=4) |> fade(in=120ms, out=180ms)),
+  at(4b,  pad("F3+G#3+C4+G4", detune=15, voices=4) |> fade(in=120ms, out=180ms)),
+  at(8b,  pad("C#3+F3+G#3+D#4", detune=15, voices=4) |> fade(in=120ms, out=180ms)),
+  at(12b, pad("C3+F#3+G#3+C4", detune=15, voices=4) |> fade(in=120ms, out=180ms))
+)
+  |> hpf(160Hz)
+  |> chorus(rate=0.5Hz, depth=4.5ms, mix=0.4)
+  |> reverb(room=0.78, damp=0.4, mix=dub_space)
+  |> width(1.5)
+  |> gain(-4.5dB)
+
+# Hypnotic high warehouse lead hook for Peak Drop 2
+let rave_lead_4bar = seq(
+  "F4 . . G#4 . . C5 .  . . G#4 . F#4 . . .  F4 . . C5 . . D#5 .  . . C5 . G#4 . F#4 .",
+  step=0.5b, synth="fm", gate=0.85, swing=0.08, humanize=4ms
+)
+  |> hpf(360Hz)
+  |> lpf(4400Hz)
+  |> drive(1.45)
+  |> delay(time=0.75b, feedback=0.42, mix=0.36, pingpong=true)
+  |> reverb(room=0.62, damp=0.38, mix=0.32)
+  |> width(1.35)
+  |> gain(-3dB)
+
+# ==============================================================================
+# 4. DRIVING 136 BPM GROOVE LAYERS & TENSION BUILDS
+# ==============================================================================
+let hats_4bar = repeat(4, 4b,
+  mix(
+    pattern("..X...X...X...X.", hat_op, step=0.25b, swing=0.14, humanize=3ms),
+    pattern("x.g.x.o.x.g.x.o.", hat_cl, step=0.25b, swing=0.16, humanize=5ms)
+  ) |> trim(0s, 4b)
+) |> trim(0s, 16b)
+
+let perc_4bar = repeat(4, 4b,
+  mix(
+    pattern("...x..g....x..o.", metal_perc, step=0.25b, swing=0.14, humanize=6ms),
+    pattern(".g....o..g....x.", rim_dark, step=0.25b, swing=0.14, humanize=6ms)
+  ) |> trim(0s, 4b)
+) |> trim(0s, 16b)
+
+let clap_4bar = repeat(4, 4b,
+  pattern("....X.......X...", clap_909, step=0.25b, humanize=3ms) |> trim(0s, 4b)
+) |> trim(0s, 16b)
+
+let snare_build_4bar = mix(
+  at(0b,  pattern("x...x...x...x...", clap_909, step=0.25b) |> gain(-5dB)),
+  at(4b,  pattern("x.x.x.x.x.x.x.x.", clap_909, step=0.25b) |> gain(-4dB)),
+  at(8b,  pattern("xxxxXXXXxxxxXXXX", clap_909, step=0.25b) |> lpf(4600Hz) |> gain(-4.5dB)),
+  at(12b, pattern("XXXXXXXX........", clap_909, step=0.25b) |> lpf(ramp(1100Hz, 5600Hz)) |> gain(-4dB))
+)
+
+let riser_4bar = mix(
+  noise(pink)
+    |> bpf(ramp(240Hz, 3200Hz, curve=exp), q=3.2)
+    |> lpf(4200Hz)
+    |> env(attack=3.4b, decay=0.5b, sustain=0.0, release=40ms)
+    |> width(1.4)
+    |> gain(-8.5dB),
+  chirp(92Hz, 740Hz, curve=exp)
+    |> lpf(ramp(300Hz, 2800Hz))
+    |> env(attack=3.5b, decay=0.4b, sustain=0.0, release=30ms)
+    |> gain(-13dB)
+) |> trim(0s, 4b)
+
+# ==============================================================================
+# 5. FULL 36-BAR TECHNO ARRANGEMENT (144 beats @ 136 BPM = ~63.5 seconds)
+# ==============================================================================
+
+# --- INTRO (Bars 1-4): Pounding kick + cavern rumble + offbeat hat + echoing dub stabs ---
+let sec_intro = mix(
+  kick_4bar,
+  rumble_4bar,
+  hats_4bar |> lpf(ramp(2600Hz, 10500Hz)) |> gain(-2dB),
+  dub_stabs_4bar |> sidechain(kick_4bar, threshold=-24dB, ratio=6, attack=2ms, release=110ms)
+)
+
+# --- BUILD 1 (Bars 5-8): Acid 303 creeps open + metal perc + tension drop breath ---
+let sec_build1 = mix(
+  kick_4bar |> trim(0s, 14b),
+  rumble_4bar |> trim(0s, 14b),
+  hats_4bar |> trim(0s, 14b),
+  perc_4bar |> trim(0s, 14b),
+  acid_4bar_raw
+    |> trim(0s, 14b)
+    |> ladder(cutoff=ramp(220Hz, 3400Hz, curve=exp), res=0.62)
+    |> delay(time=0.75b, feedback=0.35, mix=0.25, pingpong=true)
+    |> gain(-5dB),
+  snare_build_4bar |> gain(-2dB),
+  at(12b, riser_4bar)
+)
+
+# --- DROP 1 (Bars 9-16): Hypnotic warehouse rumble + acid 303 + industrial percussion ---
+let drop1_4bar = mix(
+  kick_4bar,
+  rumble_4bar,
+  clap_4bar,
+  hats_4bar,
+  perc_4bar,
+  acid_4bar |> sidechain(kick_4bar, threshold=-24dB, ratio=8, attack=2ms, release=105ms),
+  dub_stabs_4bar |> sidechain(kick_4bar, threshold=-24dB, ratio=7, attack=2ms, release=115ms)
+)
+let sec_drop1 = mix(
+  at(0b,  cymbal_wash),
+  at(0b,  drop1_4bar),
+  at(16b, drop1_4bar),
+  at(16b, dark_pad_4bar |> lpf(1100Hz) |> sidechain(kick_4bar, threshold=-24dB, ratio=8, attack=2ms, release=120ms) |> gain(-3dB))
+)
+
+# --- BREAKDOWN (Bars 17-20): Haunting dark warehouse cavern + echoing stabs + acid filter tease ---
+let sec_breakdown = mix(
+  at(0b, cymbal_wash |> gain(-2dB)),
+  dark_pad_4bar |> lpf(arc(1400Hz, 520Hz, 1200Hz, pos=0.45), q=1.2),
+  dub_stabs_4bar,
+  at(8b, acid_4bar_raw |> trim(0s, 8b) |> ladder(cutoff=ramp(220Hz, 1200Hz), res=0.58) |> gain(-7dB))
+)
+
+# --- BUILD 2 (Bars 21-24): Screaming 303 acid climb + industrial percussion roll ---
+let sec_build2 = mix(
+  dark_pad_4bar |> lpf(ramp(800Hz, 3800Hz), q=1.4) |> gain(-2dB),
+  acid_4bar_raw
+    |> trim(0s, 14b)
+    |> ladder(cutoff=ramp(320Hz, 4800Hz, curve=exp), res=0.66)
+    |> delay(time=0.75b, feedback=0.4, mix=0.3, pingpong=true)
+    |> gain(-4.5dB),
+  perc_4bar |> trim(0s, 14b),
+  snare_build_4bar,
+  at(12b, riser_4bar |> gain(2dB))
+)
+
+# --- FINAL PEAK DROP 2 (Bars 25-32): Full mainroom warehouse energy! ---
+let drop2_4bar = mix(
+  kick_4bar,
+  rumble_4bar,
+  clap_4bar,
+  hats_4bar,
+  perc_4bar,
+  acid_4bar |> sidechain(kick_4bar, threshold=-24dB, ratio=9, attack=2ms, release=100ms) |> gain(1dB),
+  dub_stabs_4bar |> sidechain(kick_4bar, threshold=-24dB, ratio=7, attack=2ms, release=115ms),
+  dark_pad_4bar |> lpf(1500Hz) |> sidechain(kick_4bar, threshold=-24dB, ratio=9, attack=2ms, release=120ms) |> gain(-2.5dB),
+  rave_lead_4bar |> sidechain(kick_4bar, threshold=-24dB, ratio=5, attack=3ms, release=95ms)
+)
+let sec_drop2 = mix(
+  at(0b,  cymbal_wash |> gain(1dB)),
+  at(0b,  drop2_4bar),
+  at(16b, cymbal_wash |> gain(-1dB)),
+  at(16b, drop2_4bar)
+)
+
+# --- DJ OUTRO (Bars 33-36): Hypnotic strip-down into cavern decay ---
+let sec_outro = mix(
+  kick_4bar |> trim(0s, 12b) |> fade(out=1.2s),
+  rumble_4bar |> trim(0s, 12b) |> fade(out=1.5s),
+  hats_4bar |> trim(0s, 10b) |> lpf(ramp(9000Hz, 1600Hz)) |> fade(out=1.0s),
+  acid_4bar_raw |> trim(0s, 8b) |> ladder(cutoff=ramp(1400Hz, 180Hz), res=0.48) |> gain(-7dB) |> fade(out=1.2s),
+  at(8b, dub_stab_hit |> reverb(room=0.82, damp=0.45, mix=0.58) |> gain(-3dB))
+) |> trim(0s, 16b) |> fade(out=2.2s)
+
+# ==============================================================================
+# 6. MASTER CHAIN (Tight sub HPF + glue bus compression + 5ms lookahead limiter)
+# ==============================================================================
+mix(
+  at(0b,   sec_intro),
+  at(16b,  sec_build1),
+  at(32b,  sec_drop1),
+  at(64b,  sec_breakdown),
+  at(80b,  sec_build2),
+  at(96b,  sec_drop2),
+  at(128b, sec_outro)
+)
+  |> hpf(30Hz)
+  |> lpf(15500Hz)
+  |> compress(threshold=-14dB, ratio=3.0, attack=12ms, release=95ms, makeup=1.5dB)
+  |> normalize(-14.5LUFS)
+  |> limit(-1.5dB)

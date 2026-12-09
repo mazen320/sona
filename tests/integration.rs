@@ -69,7 +69,7 @@ fn test_json_roundtrip() {
 
 #[test]
 fn test_all_20_presets_compile_clean_and_pass_qa() {
-    assert_eq!(PRESETS.len(), 20);
+    assert_eq!(PRESETS.len(), 22);
     for preset in PRESETS {
         let buf = dsl::render_source(preset.code, &RenderOptions::default())
             .unwrap_or_else(|e| panic!("Preset '{}' failed: {}", preset.name, e));
@@ -315,7 +315,7 @@ fn test_pack_builds_manifest_ts_gd_and_enforces_qa_gate() {
     })
     .expect("pack examples should pass strict QA");
 
-    assert_eq!(summary.assets.len(), 4);
+    assert_eq!(summary.assets.len(), 6);
     assert_eq!(summary.failed, 0);
     assert!(out_dir.join("manifest.json").exists());
 

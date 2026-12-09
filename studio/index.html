@@ -269,7 +269,7 @@
   <div class="main">
     <aside class="sidebar">
       <div class="sidebar-head">
-        <div class="section-label">Preset Library (20)</div>
+        <div class="section-label" id="preset-count-label">Preset Library</div>
         <div class="cat-tabs" id="cat-tabs">
           <button class="cat-tab active" data-cat="all">ALL</button>
           <button class="cat-tab" data-cat="ui">UI</button>
@@ -425,9 +425,12 @@ function base64ToBytes(b64) {
 async function loadPresets() {
   const res = await fetch('/api/presets');
   state.presets = await res.json();
+  el('preset-count-label').textContent = `Preset Library (${state.presets.length})`;
   renderPresetList();
-  if (state.presets.length > 0) {
-    selectPreset(state.presets[0], false);
+  const wanted = new URLSearchParams(window.location.search).get('preset');
+  const initial = (wanted && state.presets.find(p => p.name === wanted)) || state.presets[0];
+  if (initial) {
+    selectPreset(initial, false);
   }
 }
 

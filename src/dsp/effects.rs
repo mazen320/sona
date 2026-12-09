@@ -488,10 +488,31 @@ pub fn reverse(buf: &mut AudioBuffer) {
 
 pub fn trim(buf: &mut AudioBuffer, start_sec: f64, end_sec: f64) {
     let sr = buf.sample_rate as f64;
-    let s = ((start_sec.max(0.0) * sr).round() as usize).min(buf.len());
-    let e = ((end_sec.max(start_sec) * sr).round() as usize).min(buf.len());
+    let orig_len = buf.len();
+    let s = ((start_sec.max(0.0) * sr).round() as usize).min(orig_len);
+    let e = ((end_sec.max(start_sec) * sr).round() as usize).min(orig_len);
     buf.left = buf.left[s..e].to_vec();
     buf.right = buf.right[s..e].to_vec();
+    // Apply a tiny 2 ms micro-fade at newly cut boundaries to prevent click discontinuities.
+    let n = buf.len();
+    let fade = ((0.002 * sr).round() as usize).min(n / 4);
+    if fade >= 2 {
+        if s > 0 {
+            for i in 0..fade {
+                let g = i as f32 / fade as f32;
+                buf.left[i] *= g;
+                buf.right[i] *= g;
+            }
+        }
+        if e < orig_len {
+            for i in 0..fade {
+                let g = i as f32 / fade as f32;
+                let idx = n - 1 - i;
+                buf.left[idx] *= g;
+                buf.right[idx] *= g;
+            }
+        }
+    }
 }
 
 pub fn repeat_loop(buf: &mut AudioBuffer, times: usize) {
@@ -611,23 +632,65 @@ pub fn normalize_peak(buf: &mut AudioBuffer, target_db: f64) {
     buf.scale((target_lin / peak) as f32);
 }
 
-/// Smooth brickwall true-peak limiter with fast lookahead-like envelope & soft-knee saturation.
+/// True lookahead brickwall mastering limiter (5 ms zero-latency lookahead + smooth gain envelope).
+/// Eliminates instantaneous gain-step crackle while guaranteeing peaks never exceed `ceiling_db`.
 pub fn limit(buf: &mut AudioBuffer, ceiling_db: f64) {
+    let n = buf.len();
+    if n == 0 {
+        return;
+    }
     let ceiling = db_to_linear(ceiling_db.min(-0.05));
     let sr = buf.sample_rate as f64;
-    let release_coeff = (-1.0 / (0.045 * sr)).exp();
+    let lookahead = ((0.005 * sr).round() as usize).clamp(1, 512).min(n);
+
+    // Compute per-sample stereo peak
+    let mut peaks = vec![0.0f64; n];
+    for i in 0..n {
+        peaks[i] = (buf.left[i].abs().max(buf.right[i].abs()) as f64).max(1e-9);
+    }
+
+    // O(N) monotonic deque sliding-window maximum over [i, i + lookahead)
+    // so gain begins smoothly lowering BEFORE each transient arrives!
+    let mut future_max = vec![0.0f64; n];
+    let mut dq: std::collections::VecDeque<usize> = std::collections::VecDeque::with_capacity(lookahead + 1);
+    for i in (0..n).rev() {
+        while let Some(&back) = dq.back() {
+            if peaks[back] <= peaks[i] {
+                dq.pop_back();
+            } else {
+                break;
+            }
+        }
+        dq.push_back(i);
+        if let Some(&front) = dq.front() {
+            if front >= i + lookahead {
+                dq.pop_front();
+            }
+            future_max[i] = peaks[front];
+        }
+    }
+
+    // Smooth attack (reaches target over ~lookahead) and musical 65 ms release
+    let attack_coeff = (-3.0 / lookahead as f64).exp();
+    let release_coeff = (-1.0 / (0.065 * sr)).exp();
     let mut gain = 1.0f64;
 
-    for i in 0..buf.len() {
-        let peak = (buf.left[i].abs().max(buf.right[i].abs()) as f64).max(1e-9);
-        let desired = if peak > ceiling { ceiling / peak } else { 1.0 };
-        if desired < gain {
-            gain = desired; // Instant brickwall catch
+    for i in 0..n {
+        let target = if future_max[i] > ceiling {
+            ceiling / future_max[i]
         } else {
-            gain = release_coeff * gain + (1.0 - release_coeff) * desired;
+            1.0
+        };
+        if target < gain {
+            gain = attack_coeff * gain + (1.0 - attack_coeff) * target;
+        } else {
+            gain = release_coeff * gain + (1.0 - release_coeff) * target;
         }
-        buf.left[i] = ((buf.left[i] as f64 * gain).clamp(-ceiling, ceiling)) as f32;
-        buf.right[i] = ((buf.right[i] as f64 * gain).clamp(-ceiling, ceiling)) as f32;
+        // Guarantee strict brickwall safety even on single-sample spikes
+        let inst_max = if peaks[i] > ceiling { ceiling / peaks[i] } else { 1.0 };
+        let g = gain.min(inst_max);
+        buf.left[i] = ((buf.left[i] as f64 * g).clamp(-ceiling, ceiling)) as f32;
+        buf.right[i] = ((buf.right[i] as f64 * g).clamp(-ceiling, ceiling)) as f32;
     }
 }
 

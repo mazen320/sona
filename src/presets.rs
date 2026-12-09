@@ -443,6 +443,18 @@ mix(sub, shimmer, stardust)
   |> limit(-1dB)
 "#,
     },
+    Preset {
+        name: "music-midnight-pulse",
+        category: "music",
+        description: "Full 36-bar (70s) melodic deep house song with sidechain, swing, risers & live param knobs",
+        code: include_str!("../examples/midnight_pulse.sona"),
+    },
+    Preset {
+        name: "music-berlin-techno",
+        category: "music",
+        description: "Full 36-bar (62s) 136 BPM dark acid techno track with sidechained kick rumble, 303 & dub stabs",
+        code: include_str!("../examples/berlin_warehouse.sona"),
+    },
 ];
 
 pub fn find_preset(name: &str) -> Option<&'static Preset> {

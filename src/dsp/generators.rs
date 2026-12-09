@@ -306,14 +306,17 @@ pub fn snare(
     let mut p2 = 0.0f64;
     let mut hp_l = 0.0f64;
     let mut hp_r = 0.0f64;
+    let mut lp_l = 0.0f64;
+    let mut lp_r = 0.0f64;
     let mut prev_l = 0.0f64;
     let mut prev_r = 0.0f64;
+    let lp_a = 1.0 - (-TAU * 8200.0 / sr).exp();
     let mut rng_r = rng.fork(0x99A1);
 
     for i in 0..frames {
         let t = i as f64 / sr;
         let body_env = (-t / (decay_sec * 0.45)).exp();
-        let noise_env = (-t / decay_sec).exp() * (1.0 - (-t / 0.0008).exp());
+        let noise_env = (-t / decay_sec).exp() * (1.0 - (-t / 0.0012).exp());
         let f1 = tone_hz * (1.0 + 0.45 * (-t / 0.015).exp());
         let f2 = tone_hz * 1.58;
         let body = ((TAU * p1).sin() * 0.7 + (TAU * p2).sin() * 0.3) * body_env;
@@ -322,14 +325,17 @@ pub fn snare(
 
         let nl = rng.next_bipolar();
         let nr = rng_r.next_bipolar();
-        // High-pass noise around ~1.8kHz
-        hp_l = 0.78 * (hp_l + nl - prev_l);
+        // Band-limited snare wires (~1.8 kHz - 8.2 kHz): crisp snap without Nyquist static fizz
+        hp_l = 0.76 * (hp_l + nl - prev_l);
         prev_l = nl;
-        hp_r = 0.78 * (hp_r + nr - prev_r);
-        prev_r = nr;
+        lp_l += lp_a * (hp_l - lp_l);
 
-        let sl = (body * 0.65 + hp_l * noise_env * snappy * 0.75).tanh();
-        let sr_s = (body * 0.65 + hp_r * noise_env * snappy * 0.75).tanh();
+        hp_r = 0.76 * (hp_r + nr - prev_r);
+        prev_r = nr;
+        lp_r += lp_a * (hp_r - lp_r);
+
+        let sl = (body * 0.68 + lp_l * noise_env * snappy * 0.62).tanh();
+        let sr_s = (body * 0.68 + lp_r * noise_env * snappy * 0.62).tanh();
         left.push(sl as f32);
         right.push(sr_s as f32);
     }
@@ -352,23 +358,30 @@ pub fn hat(sample_rate: u32, frames: usize, decay_sec: f64, metallic: f64, rng: 
     let mut prev1 = 0.0f64;
     let mut hp2 = 0.0f64;
     let mut prev2 = 0.0f64;
+    let mut lp = 0.0f64;
+    let lp_a = 1.0 - (-TAU * 12_000.0 / sr).exp();
 
     for i in 0..frames {
         let t = i as f64 / sr;
-        let env = (-t / decay_sec).exp() * (1.0 - (-t / 0.0005).exp());
+        let env = (-t / decay_sec).exp() * (1.0 - (-t / 0.001).exp());
         let mut metal = 0.0;
         for (k, &f) in RATIOS.iter().enumerate() {
-            metal += if phases[k] < 0.5 { 1.0 } else { -1.0 };
-            phases[k] = (phases[k] + (f * 3.1) / sr) % 1.0;
+            let dt = (f * 3.1) / sr;
+            let sq = if phases[k] < 0.5 { 1.0 } else { -1.0 }
+                + poly_blep(phases[k], dt)
+                - poly_blep((phases[k] + 0.5) % 1.0, dt);
+            metal += sq;
+            phases[k] = (phases[k] + dt) % 1.0;
         }
         metal /= 6.0;
-        let raw = metal * metallic + rng.next_bipolar() * (1.0 - metallic * 0.5) * 0.6;
-        // 2-stage bright high-pass
+        let raw = metal * metallic + rng.next_bipolar() * (1.0 - metallic * 0.65) * 0.45;
+        // 2-stage bright high-pass + gentle 12 kHz silky air ceiling
         hp1 = 0.72 * (hp1 + raw - prev1);
         prev1 = raw;
         hp2 = 0.72 * (hp2 + hp1 - prev2);
         prev2 = hp1;
-        out.push((hp2 * env * 1.4).clamp(-1.0, 1.0) as f32);
+        lp += lp_a * (hp2 - lp);
+        out.push((lp * env * 1.15).tanh() as f32);
     }
     AudioBuffer::from_mono(sample_rate, out)
 }
