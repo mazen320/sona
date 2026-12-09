@@ -1,0 +1,476 @@
+//! Pure-Rust Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio.
+//! Exposes `sona_render`, `sona_inspect`, `sona_presets`, `sona_validate`, `sona_dsl_reference`.
+
+use std::fs;
+use std::io::{self, BufRead, Write};
+use std::path::Path;
+
+use crate::analysis;
+use crate::dsl::{self, RenderOptions};
+use crate::json::{self, Json, base64_encode};
+use crate::png;
+use crate::presets::{PRESETS, find_preset};
+use crate::wav::{self, WavFormat};
+
+pub fn run_stdio() -> Result<(), String> {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut out = io::BufWriter::new(stdout.lock());
+
+    for line_res in stdin.lock().lines() {
+        let line = line_res.map_err(|e| format!("stdin read error: {}", e))?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(resp) = handle_jsonrpc_line(trimmed) {
+            writeln!(out, "{}", resp.to_compact_string())
+                .map_err(|e| format!("stdout write error: {}", e))?;
+            out.flush().map_err(|e| format!("stdout flush error: {}", e))?;
+        }
+    }
+    Ok(())
+}
+
+/// Pure function handling a single JSON-RPC 2.0 message (also directly unit-testable!).
+pub fn handle_jsonrpc_line(line: &str) -> Option<Json> {
+    let msg = match json::parse(line) {
+        Ok(v) => v,
+        Err(e) => {
+            return Some(rpc_error(Json::Null, -32700, &format!("Parse error: {}", e)));
+        }
+    };
+
+    let id = msg.get("id").cloned();
+    let method = match msg.get("method").and_then(|v| v.as_str()) {
+        Some(m) => m,
+        None => {
+            return id.map(|req_id| rpc_error(req_id, -32600, "Missing method"));
+        }
+    };
+    let params = msg.get("params").cloned().unwrap_or_else(|| Json::obj([] as [(&str, Json); 0]));
+
+    // Notifications (no id) do not receive responses
+    if id.is_none() || method.starts_with("notifications/") {
+        return None;
+    }
+    let req_id = id.unwrap_or(Json::Null);
+
+    match method {
+        "initialize" => {
+            let client_ver = params
+                .get("protocolVersion")
+                .and_then(|v| v.as_str())
+                .unwrap_or("2025-11-25");
+            let result = Json::obj([
+                ("protocolVersion", Json::str(client_ver)),
+                (
+                    "capabilities",
+                    Json::obj([
+                        ("tools", Json::obj([("listChanged", Json::Bool(false))])),
+                        ("resources", Json::obj([("listChanged", Json::Bool(false))])),
+                    ]),
+                ),
+                (
+                    "serverInfo",
+                    Json::obj([
+                        ("name", Json::str("sona")),
+                        ("version", Json::str(env!("CARGO_PKG_VERSION"))),
+                    ]),
+                ),
+            ]);
+            Some(rpc_ok(req_id, result))
+        }
+        "ping" => Some(rpc_ok(req_id, Json::obj([] as [(&str, Json); 0]))),
+        "tools/list" => Some(rpc_ok(req_id, Json::obj([("tools", tools_schema())]))),
+        "resources/list" => Some(rpc_ok(
+            req_id,
+            Json::obj([(
+                "resources",
+                Json::arr([Json::obj([
+                    ("uri", Json::str("sona://dsl-reference")),
+                    ("name", Json::str("sona DSL Reference")),
+                    ("mimeType", Json::str("text/markdown")),
+                    (
+                        "description",
+                        Json::str("Complete syntax, generators, DSP effects, and mastering guide for .sona audio scripts"),
+                    ),
+                ])]),
+            )]),
+        )),
+        "resources/read" => {
+            let uri = params.get("uri").and_then(|v| v.as_str()).unwrap_or("");
+            if uri == "sona://dsl-reference" {
+                Some(rpc_ok(
+                    req_id,
+                    Json::obj([(
+                        "contents",
+                        Json::arr([Json::obj([
+                            ("uri", Json::str(uri)),
+                            ("mimeType", Json::str("text/markdown")),
+                            ("text", Json::str(dsl::dsl_reference())),
+                        ])]),
+                    )]),
+                ))
+            } else {
+                Some(rpc_error(req_id, -32602, &format!("Unknown resource '{}'", uri)))
+            }
+        }
+        "tools/call" => {
+            let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| Json::obj([] as [(&str, Json); 0]));
+            let result = call_tool(name, &args);
+            Some(rpc_ok(req_id, result))
+        }
+        _ => Some(rpc_error(
+            req_id,
+            -32601,
+            &format!("Method not found: {}", method),
+        )),
+    }
+}
+
+fn call_tool(name: &str, args: &Json) -> Json {
+    match name {
+        "sona_render" => tool_render(args),
+        "sona_inspect" => tool_inspect(args),
+        "sona_presets" => tool_presets(args),
+        "sona_validate" => tool_validate(args),
+        "sona_dsl_reference" => tool_text(dsl::dsl_reference(), false),
+        _ => tool_text(&format!("Unknown tool '{}'", name), true),
+    }
+}
+
+fn tool_render(args: &Json) -> Json {
+    let source = if let Some(preset_name) = args.get("preset").and_then(|v| v.as_str()) {
+        match find_preset(preset_name) {
+            Some(p) => p.code.to_string(),
+            None => return tool_text(&format!("Unknown preset '{}'", preset_name), true),
+        }
+    } else if let Some(code) = args.get("code").and_then(|v| v.as_str()) {
+        code.to_string()
+    } else {
+        return tool_text("Provide either 'code' (.sona script) or 'preset' name", true);
+    };
+
+    let sample_rate_override = args
+        .get("sample_rate")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as u32);
+    let seed_override = args.get("seed").and_then(|v| v.as_u64());
+    let include_proof_image = args
+        .get("include_proof_image")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+
+    let opts = RenderOptions {
+        sample_rate_override,
+        seed_override,
+    };
+
+    let buf = match dsl::render_source(&source, &opts) {
+        Ok(b) => b,
+        Err(e) => return tool_text(&format!("Compile/render error: {}", e), true),
+    };
+
+    let report = analysis::analyze(&buf);
+    let wav_bytes = wav::encode_wav(&buf, WavFormat::Pcm16);
+    let title = args
+        .get("title")
+        .and_then(|v| v.as_str())
+        .or_else(|| args.get("preset").and_then(|v| v.as_str()))
+        .unwrap_or("MCP RENDER");
+
+    let mut written_wav: Option<String> = None;
+    if let Some(wav_path) = args.get("output_wav").and_then(|v| v.as_str()) {
+        if let Some(parent) = Path::new(wav_path).parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = fs::create_dir_all(parent);
+            }
+        }
+        if let Err(e) = fs::write(wav_path, &wav_bytes) {
+            return tool_text(&format!("Failed to write WAV '{}': {}", wav_path, e), true);
+        }
+        written_wav = Some(wav_path.to_string());
+    }
+
+    let png_bytes = if include_proof_image || args.get("output_png").is_some() {
+        Some(png::render_proof_png(&buf, &report, title))
+    } else {
+        None
+    };
+
+    let mut written_png: Option<String> = None;
+    if let (Some(png_path), Some(bytes)) = (
+        args.get("output_png").and_then(|v| v.as_str()),
+        png_bytes.as_ref(),
+    ) {
+        if let Some(parent) = Path::new(png_path).parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = fs::create_dir_all(parent);
+            }
+        }
+        if let Err(e) = fs::write(png_path, bytes) {
+            return tool_text(&format!("Failed to write PNG '{}': {}", png_path, e), true);
+        }
+        written_png = Some(png_path.to_string());
+    }
+
+    let summary = Json::obj([
+        ("status", Json::str("ok")),
+        ("wav_bytes", Json::num(wav_bytes.len() as f64)),
+        (
+            "output_wav",
+            written_wav.map(Json::String).unwrap_or(Json::Null),
+        ),
+        (
+            "output_png",
+            written_png.map(Json::String).unwrap_or(Json::Null),
+        ),
+        ("analysis", report.to_json()),
+    ]);
+
+    let mut content = vec![Json::obj([
+        ("type", Json::str("text")),
+        ("text", Json::str(summary.to_pretty_string())),
+    ])];
+
+    if include_proof_image {
+        if let Some(bytes) = png_bytes {
+            content.push(Json::obj([
+                ("type", Json::str("image")),
+                ("data", Json::str(base64_encode(&bytes))),
+                ("mimeType", Json::str("image/png")),
+            ]));
+        }
+    }
+
+    Json::obj([("content", Json::Array(content)), ("isError", Json::Bool(false))])
+}
+
+fn tool_inspect(args: &Json) -> Json {
+    let path = match args.get("wav_path").and_then(|v| v.as_str()) {
+        Some(p) => p,
+        None => return tool_text("Missing required argument 'wav_path'", true),
+    };
+    let bytes = match fs::read(path) {
+        Ok(b) => b,
+        Err(e) => return tool_text(&format!("Could not read '{}': {}", path, e), true),
+    };
+    let buf = match wav::decode_wav(&bytes) {
+        Ok(b) => b,
+        Err(e) => return tool_text(&format!("WAV decode error: {}", e), true),
+    };
+    let report = analysis::analyze(&buf);
+    let include_img = args
+        .get("include_proof_image")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+
+    let mut content = vec![Json::obj([
+        ("type", Json::str("text")),
+        ("text", Json::str(report.to_json().to_pretty_string())),
+    ])];
+
+    if include_img || args.get("output_png").is_some() {
+        let png_bytes = png::render_proof_png(&buf, &report, path);
+        if let Some(out_png) = args.get("output_png").and_then(|v| v.as_str()) {
+            let _ = fs::write(out_png, &png_bytes);
+        }
+        if include_img {
+            content.push(Json::obj([
+                ("type", Json::str("image")),
+                ("data", Json::str(base64_encode(&png_bytes))),
+                ("mimeType", Json::str("image/png")),
+            ]));
+        }
+    }
+
+    Json::obj([("content", Json::Array(content)), ("isError", Json::Bool(false))])
+}
+
+fn tool_presets(args: &Json) -> Json {
+    if let Some(name) = args.get("name").and_then(|v| v.as_str()) {
+        return match find_preset(name) {
+            Some(p) => tool_text(
+                &Json::obj([
+                    ("name", Json::str(p.name)),
+                    ("category", Json::str(p.category)),
+                    ("description", Json::str(p.description)),
+                    ("code", Json::str(p.code)),
+                ])
+                .to_pretty_string(),
+                false,
+            ),
+            None => tool_text(&format!("Preset '{}' not found", name), true),
+        };
+    }
+
+    let cat_filter = args.get("category").and_then(|v| v.as_str());
+    let items: Vec<Json> = PRESETS
+        .iter()
+        .filter(|p| cat_filter.map(|c| p.category.eq_ignore_ascii_case(c)).unwrap_or(true))
+        .map(|p| {
+            Json::obj([
+                ("name", Json::str(p.name)),
+                ("category", Json::str(p.category)),
+                ("description", Json::str(p.description)),
+            ])
+        })
+        .collect();
+    tool_text(&Json::Array(items).to_pretty_string(), false)
+}
+
+fn tool_validate(args: &Json) -> Json {
+    let code = match args.get("code").and_then(|v| v.as_str()) {
+        Some(c) => c,
+        None => return tool_text("Missing required argument 'code'", true),
+    };
+    match dsl::validate_source(code) {
+        Ok(()) => tool_text(r#"{"valid": true}"#, false),
+        Err(e) => tool_text(
+            &Json::obj([("valid", Json::Bool(false)), ("error", Json::str(e))]).to_pretty_string(),
+            true,
+        ),
+    }
+}
+
+fn tool_text(text: &str, is_error: bool) -> Json {
+    Json::obj([
+        (
+            "content",
+            Json::arr([Json::obj([
+                ("type", Json::str("text")),
+                ("text", Json::str(text)),
+            ])]),
+        ),
+        ("isError", Json::Bool(is_error)),
+    ])
+}
+
+fn rpc_ok(id: Json, result: Json) -> Json {
+    Json::obj([
+        ("jsonrpc", Json::str("2.0")),
+        ("id", id),
+        ("result", result),
+    ])
+}
+
+fn rpc_error(id: Json, code: i64, message: &str) -> Json {
+    Json::obj([
+        ("jsonrpc", Json::str("2.0")),
+        ("id", id),
+        (
+            "error",
+            Json::obj([("code", Json::num(code as f64)), ("message", Json::str(message))]),
+        ),
+    ])
+}
+
+fn tools_schema() -> Json {
+    Json::arr([
+        Json::obj([
+            ("name", Json::str("sona_render")),
+            (
+                "description",
+                Json::str("Compile and render a .sona procedural audio script (or built-in preset) to WAV, run acoustic QA telemetry (LUFS, peak, spectral centroid, clipping, onsets), and return an inline spectrogram + waveform PNG visual proof."),
+            ),
+            (
+                "inputSchema",
+                Json::obj([
+                    ("type", Json::str("object")),
+                    (
+                        "properties",
+                        Json::obj([
+                            ("code", Json::obj([("type", Json::str("string")), ("description", Json::str(".sona DSL script source"))])),
+                            ("preset", Json::obj([("type", Json::str("string")), ("description", Json::str("Optional built-in preset name instead of code"))])),
+                            ("output_wav", Json::obj([("type", Json::str("string")), ("description", Json::str("Optional path to write rendered 16-bit stereo WAV"))])),
+                            ("output_png", Json::obj([("type", Json::str("string")), ("description", Json::str("Optional path to write spectrogram/waveform proof PNG"))])),
+                            ("sample_rate", Json::obj([("type", Json::str("integer")), ("description", Json::str("Sample rate override (default 44100)"))])),
+                            ("seed", Json::obj([("type", Json::str("integer")), ("description", Json::str("Deterministic RNG seed override"))])),
+                            ("title", Json::obj([("type", Json::str("string")), ("description", Json::str("Title displayed on visual proof HUD"))])),
+                            ("include_proof_image", Json::obj([("type", Json::str("boolean")), ("description", Json::str("Return inline PNG spectrogram image (default true)"))])),
+                        ]),
+                    ),
+                ]),
+            ),
+        ]),
+        Json::obj([
+            ("name", Json::str("sona_inspect")),
+            (
+                "description",
+                Json::str("Analyze any existing WAV file on disk for LUFS loudness, true peak, clipping, spectral bands, onsets, stereo correlation, and optional visual spectrogram PNG."),
+            ),
+            (
+                "inputSchema",
+                Json::obj([
+                    ("type", Json::str("object")),
+                    ("required", Json::arr([Json::str("wav_path")])),
+                    (
+                        "properties",
+                        Json::obj([
+                            ("wav_path", Json::obj([("type", Json::str("string")), ("description", Json::str("Path to WAV file"))])),
+                            ("output_png", Json::obj([("type", Json::str("string")), ("description", Json::str("Optional path to save proof PNG"))])),
+                            ("include_proof_image", Json::obj([("type", Json::str("boolean")), ("description", Json::str("Return inline PNG spectrogram (default true)"))])),
+                        ]),
+                    ),
+                ]),
+            ),
+        ]),
+        Json::obj([
+            ("name", Json::str("sona_presets")),
+            (
+                "description",
+                Json::str("List built-in studio .sona presets (ui, game, music, ambient) or retrieve the full source code of a named preset."),
+            ),
+            (
+                "inputSchema",
+                Json::obj([
+                    ("type", Json::str("object")),
+                    (
+                        "properties",
+                        Json::obj([
+                            ("name", Json::obj([("type", Json::str("string")), ("description", Json::str("Optional preset name to fetch source code"))])),
+                            ("category", Json::obj([("type", Json::str("string")), ("description", Json::str("Optional category filter: ui, game, music, ambient"))])),
+                        ]),
+                    ),
+                ]),
+            ),
+        ]),
+        Json::obj([
+            ("name", Json::str("sona_validate")),
+            (
+                "description",
+                Json::str("Fast syntax & semantic dry-run validation of a .sona audio script."),
+            ),
+            (
+                "inputSchema",
+                Json::obj([
+                    ("type", Json::str("object")),
+                    ("required", Json::arr([Json::str("code")])),
+                    (
+                        "properties",
+                        Json::obj([("code", Json::obj([("type", Json::str("string")), ("description", Json::str(".sona DSL script"))]))]),
+                    ),
+                ]),
+            ),
+        ]),
+        Json::obj([
+            ("name", Json::str("sona_dsl_reference")),
+            (
+                "description",
+                Json::str("Return the concise .sona DSL grammar, generators, effects, units, and mastering cheat sheet."),
+            ),
+            (
+                "inputSchema",
+                Json::obj([
+                    ("type", Json::str("object")),
+                    ("properties", Json::obj([] as [(&str, Json); 0])),
+                ]),
+            ),
+        ]),
+    ])
+}

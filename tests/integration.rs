@@ -1,0 +1,212 @@
+use sona::analysis;
+use sona::dsl::{self, RenderOptions};
+use sona::dsp::{AudioBuffer, fft::{Complex, fft_in_place}, parse_chord_hz, parse_note_hz};
+use sona::json;
+use sona::mcp;
+use sona::png;
+use sona::presets::PRESETS;
+use sona::wav::{self, WavFormat};
+
+#[test]
+fn test_note_and_chord_parsing() {
+    let a4 = parse_note_hz("A4").unwrap();
+    assert!((a4 - 440.0).abs() < 1e-6);
+    let c4 = parse_note_hz("C4").unwrap();
+    assert!((c4 - 261.625565).abs() < 1e-3);
+    let fsharp5 = parse_note_hz("F#5").unwrap();
+    assert!((fsharp5 - 739.9888).abs() < 1e-2);
+    let bb2 = parse_note_hz("Bb2").unwrap();
+    assert!((bb2 - 116.5409).abs() < 1e-2);
+
+    let cmaj7 = parse_chord_hz("Cmaj7", 3).unwrap();
+    assert_eq!(cmaj7.len(), 4);
+    let explicit = parse_chord_hz("C4+E4+G4", 4).unwrap();
+    assert_eq!(explicit.len(), 3);
+}
+
+#[test]
+fn test_fft_detects_exact_sine_frequency() {
+    let sr = 8192.0;
+    let n = 1024usize;
+    let target_hz = 1024.0; // exact bin = 128
+    let mut buf: Vec<Complex> = (0..n)
+        .map(|i| {
+            let v = (2.0 * std::f64::consts::PI * target_hz * i as f64 / sr).sin();
+            Complex::new(v, 0.0)
+        })
+        .collect();
+    fft_in_place(&mut buf);
+
+    let mut peak_bin = 0;
+    let mut peak_mag = 0.0;
+    for (b, c) in buf.iter().take(n / 2).enumerate() {
+        let m = c.mag();
+        if m > peak_mag {
+            peak_mag = m;
+            peak_bin = b;
+        }
+    }
+    assert_eq!(peak_bin, 128);
+}
+
+#[test]
+fn test_json_roundtrip() {
+    let input = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"sona_render","arguments":{"seed":42,"nested":[1,true,null,"hi\n\"there\""]}}}"#;
+    let parsed = json::parse(input).expect("valid JSON");
+    assert_eq!(parsed.get("id").and_then(|v| v.as_u64()), Some(7));
+    assert_eq!(
+        parsed
+            .get("params")
+            .and_then(|p| p.get("arguments"))
+            .and_then(|a| a.get("seed"))
+            .and_then(|s| s.as_u64()),
+        Some(42)
+    );
+    let serialized = parsed.to_compact_string();
+    let reparsed = json::parse(&serialized).expect("re-parse");
+    assert_eq!(parsed, reparsed);
+}
+
+#[test]
+fn test_all_16_presets_compile_clean_and_pass_qa() {
+    assert_eq!(PRESETS.len(), 16);
+    for preset in PRESETS {
+        let buf = dsl::render_source(preset.code, &RenderOptions::default())
+            .unwrap_or_else(|e| panic!("Preset '{}' failed: {}", preset.name, e));
+        let report = analysis::analyze(&buf);
+        assert!(
+            !report.silent,
+            "Preset '{}' rendered silent",
+            preset.name
+        );
+        assert_eq!(
+            report.clipping_samples, 0,
+            "Preset '{}' clipped ({} samples)",
+            preset.name, report.clipping_samples
+        );
+        assert_eq!(
+            report.verdict, "pass",
+            "Preset '{}' did not pass QA: {:?}",
+            preset.name, report.notes
+        );
+    }
+}
+
+#[test]
+fn test_deterministic_seeding() {
+    let code = r#"
+duration 0.4s
+seed 12345
+pluck(A3, decay=0.992) + noise(pink) * 0.1 |> reverb(room=0.4, mix=0.25) |> limit(-1dB)
+"#;
+    let a = dsl::render_source(code, &RenderOptions::default()).unwrap();
+    let b = dsl::render_source(code, &RenderOptions::default()).unwrap();
+    assert_eq!(a.left, b.left);
+    assert_eq!(a.right, b.right);
+}
+
+#[test]
+fn test_wav_pcm16_and_f32_roundtrip() {
+    let code = r#"duration 0.25s; sine(440Hz) |> gain(-3dB)"#;
+    let buf = dsl::render_source(code, &RenderOptions::default()).unwrap();
+
+    let wav16 = wav::encode_wav(&buf, WavFormat::Pcm16);
+    let dec16 = wav::decode_wav(&wav16).unwrap();
+    assert_eq!(dec16.sample_rate, buf.sample_rate);
+    assert_eq!(dec16.len(), buf.len());
+    for i in 0..buf.len() {
+        assert!((dec16.left[i] - buf.left[i]).abs() < 0.001);
+    }
+
+    let wav32 = wav::encode_wav(&buf, WavFormat::Float32);
+    let dec32 = wav::decode_wav(&wav32).unwrap();
+    assert_eq!(dec32.left, buf.left);
+}
+
+#[test]
+fn test_png_proof_generation_valid_signature_and_chunks() {
+    let buf = dsl::render_source(PRESETS[0].code, &RenderOptions::default()).unwrap();
+    let report = analysis::analyze(&buf);
+    let bytes = png::render_proof_png(&buf, &report, "TEST PROOF");
+    // Valid PNG magic header
+    assert_eq!(&bytes[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+    // Contains IHDR, IDAT, IEND
+    assert!(bytes.windows(4).any(|w| w == b"IHDR"));
+    assert!(bytes.windows(4).any(|w| w == b"IDAT"));
+    assert!(bytes.windows(4).any(|w| w == b"IEND"));
+    assert!(bytes.len() > 2_000, "PNG unexpectedly tiny: {}", bytes.len());
+}
+
+#[test]
+fn test_qa_catches_clipping_and_silence() {
+    let silent = AudioBuffer::silence(44_100, 4_410);
+    let r_silent = analysis::analyze(&silent);
+    assert!(r_silent.silent);
+    assert_eq!(r_silent.verdict, "fail");
+
+    let hot = dsl::render_source("duration 0.2s; sine(440Hz) * 3.0", &RenderOptions::default()).unwrap();
+    let r_hot = analysis::analyze(&hot);
+    assert!(r_hot.clipping_samples > 100);
+    assert_eq!(r_hot.verdict, "fail");
+}
+
+#[test]
+fn test_mcp_protocol_initialize_list_and_render() {
+    // 1. initialize
+    let init = mcp::handle_jsonrpc_line(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#,
+    )
+    .expect("initialize response");
+    assert_eq!(
+        init.get("result")
+            .and_then(|r| r.get("serverInfo"))
+            .and_then(|s| s.get("name"))
+            .and_then(|n| n.as_str()),
+        Some("sona")
+    );
+
+    // 2. tools/list
+    let tools = mcp::handle_jsonrpc_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
+        .expect("tools/list response");
+    let tool_arr = match tools.get("result").and_then(|r| r.get("tools")) {
+        Some(json::Json::Array(a)) => a,
+        _ => panic!("expected tools array"),
+    };
+    assert_eq!(tool_arr.len(), 5);
+
+    // 3. tools/call sona_render with inline PNG proof
+    let render = mcp::handle_jsonrpc_line(
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"sona_render","arguments":{"preset":"ui-click","include_proof_image":true}}}"#,
+    )
+    .expect("render response");
+    let content = match render.get("result").and_then(|r| r.get("content")) {
+        Some(json::Json::Array(a)) => a,
+        _ => panic!("expected content array"),
+    };
+    assert_eq!(content.len(), 2); // text JSON + inline base64 PNG image
+    assert_eq!(content[1].get("type").and_then(|v| v.as_str()), Some("image"));
+    assert_eq!(
+        content[1].get("mimeType").and_then(|v| v.as_str()),
+        Some("image/png")
+    );
+}
+
+#[test]
+fn test_all_example_scripts_pass_qa() {
+    for path in &[
+        "examples/sci_fi_portal.sona",
+        "examples/boss_impact.sona",
+        "examples/lofi_beat.sona",
+        "examples/startup_chime.sona",
+    ] {
+        let code = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {}", path, e));
+        let buf = dsl::render_source(&code, &RenderOptions::default())
+            .unwrap_or_else(|e| panic!("{} failed: {}", path, e));
+        let report = analysis::analyze(&buf);
+        assert_eq!(
+            report.verdict, "pass",
+            "Example {} did not pass QA: {:?}",
+            path, report.notes
+        );
+    }
+}

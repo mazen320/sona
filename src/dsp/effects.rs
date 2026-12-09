@@ -1,0 +1,561 @@
+//! Studio DSP processors: ADSR, ZDF SVF, Moog Ladder, Drive, Bitcrush, Chorus,
+//! Ping-Pong Delay, 4-channel Hadamard FDN Reverb, ITU-R BS.1770 K-weighted LUFS normalizer,
+//! and smooth brickwall true-peak limiter.
+
+use crate::dsp::{AudioBuffer, TAU, db_to_linear};
+use std::f64::consts::{FRAC_PI_4, PI};
+
+/// Smooth ADSR envelope generator.
+pub fn envelope(
+    buf: &mut AudioBuffer,
+    attack_sec: f64,
+    decay_sec: f64,
+    sustain: f64,
+    release_sec: f64,
+) {
+    let n = buf.len();
+    if n == 0 {
+        return;
+    }
+    let sr = buf.sample_rate as f64;
+    let a = ((attack_sec.max(0.0) * sr).round() as usize).min(n);
+    let d = ((decay_sec.max(0.0) * sr).round() as usize).min(n.saturating_sub(a));
+    let r = ((release_sec.max(0.0) * sr).round() as usize).min(n);
+    let sustain = sustain.clamp(0.0, 1.0);
+    let release_start = n.saturating_sub(r);
+
+    for i in 0..n {
+        let ad = if i < a {
+            let t = i as f64 / a.max(1) as f64;
+            // Smooth slight curve to prevent onset click
+            t * t * (3.0 - 2.0 * t)
+        } else if i < a + d {
+            let t = (i - a) as f64 / d.max(1) as f64;
+            // Exponential-feeling decay toward sustain
+            let curve = (-4.5 * t).exp();
+            sustain + (1.0 - sustain) * ((curve - (-4.5_f64).exp()) / (1.0 - (-4.5_f64).exp()))
+        } else {
+            sustain
+        };
+
+        let rel = if r > 0 && i >= release_start {
+            let t = (i - release_start) as f64 / r.max(1) as f64;
+            (1.0 - t).powi(2)
+        } else {
+            1.0
+        };
+
+        let g = (ad * rel) as f32;
+        buf.left[i] *= g;
+        buf.right[i] *= g;
+    }
+}
+
+pub fn fade(buf: &mut AudioBuffer, fade_in_sec: f64, fade_out_sec: f64) {
+    let n = buf.len();
+    let sr = buf.sample_rate as f64;
+    let fi = ((fade_in_sec.max(0.0) * sr).round() as usize).min(n);
+    let fo = ((fade_out_sec.max(0.0) * sr).round() as usize).min(n);
+    for i in 0..fi {
+        let g = (i as f64 / fi.max(1) as f64) as f32;
+        buf.left[i] *= g;
+        buf.right[i] *= g;
+    }
+    for i in 0..fo {
+        let idx = n - 1 - i;
+        let g = (i as f64 / fo.max(1) as f64) as f32;
+        buf.left[idx] *= g;
+        buf.right[idx] *= g;
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum FilterMode {
+    LowPass,
+    HighPass,
+    BandPass,
+    Notch,
+}
+
+/// Andrew Simper's Zero-Delay-Feedback (ZDF) State Variable Filter (SVF).
+/// Unconditionally stable across all cutoff frequencies up to Nyquist.
+pub fn svf_filter(buf: &mut AudioBuffer, mode: FilterMode, cutoff_hz: f64, q: f64) {
+    let sr = buf.sample_rate as f64;
+    let fc = cutoff_hz.clamp(20.0, sr * 0.45);
+    let q = q.clamp(0.15, 24.0);
+    let g = (PI * fc / sr).tan();
+    let k = 1.0 / q;
+    let a1 = 1.0 / (1.0 + g * (g + k));
+    let a2 = g * a1;
+    let a3 = g * a2;
+
+    let process_channel = |samples: &mut [f32]| {
+        let mut ic1eq = 0.0f64;
+        let mut ic2eq = 0.0f64;
+        for s in samples.iter_mut() {
+            let v0 = *s as f64;
+            let v3 = v0 - ic2eq;
+            let v1 = a1 * ic1eq + a2 * v3;
+            let v2 = ic2eq + a2 * ic1eq + a3 * v3;
+            ic1eq = 2.0 * v1 - ic1eq;
+            ic2eq = 2.0 * v2 - ic2eq;
+            let out = match mode {
+                FilterMode::LowPass => v2,
+                FilterMode::BandPass => v1,
+                FilterMode::HighPass => v0 - k * v1 - v2,
+                FilterMode::Notch => v0 - k * v1,
+            };
+            *s = out as f32;
+        }
+    };
+
+    process_channel(&mut buf.left);
+    process_channel(&mut buf.right);
+}
+
+/// Nonlinear 4-pole Moog-style ladder lowpass filter with 2x oversampling.
+pub fn ladder_filter(buf: &mut AudioBuffer, cutoff_hz: f64, resonance: f64) {
+    let sr = buf.sample_rate as f64 * 2.0; // 2x oversampled for stability & warmth
+    let fc = cutoff_hz.clamp(30.0, buf.sample_rate as f64 * 0.42);
+    let g = (PI * fc / sr).tan();
+    let k = (resonance.clamp(0.0, 0.98)) * 3.85;
+
+    let process_channel = |samples: &mut [f32]| {
+        let mut s = [0.0f64; 4];
+        for sample in samples.iter_mut() {
+            let input = *sample as f64;
+            let mut out = 0.0;
+            for _ in 0..2 {
+                let fb = (input - k * s[3]).tanh();
+                let mut x = fb;
+                for stage in &mut s {
+                    let v = (x - *stage) * g / (1.0 + g);
+                    let y = v + *stage;
+                    *stage = (y + v).tanh();
+                    x = y;
+                }
+                out = x;
+            }
+            *sample = out as f32;
+        }
+    };
+
+    process_channel(&mut buf.left);
+    process_channel(&mut buf.right);
+}
+
+/// Warm analog tanh saturation with automatic output gain compensation.
+pub fn drive(buf: &mut AudioBuffer, amount: f64) {
+    let amt = amount.clamp(0.0, 20.0);
+    if amt <= 1e-4 {
+        return;
+    }
+    let pre = 1.0 + amt * 2.5;
+    let norm = 1.0 / (pre.min(4.0)).tanh();
+    for s in buf.left.iter_mut().chain(buf.right.iter_mut()) {
+        *s = (((*s as f64) * pre).tanh() * norm) as f32;
+    }
+}
+
+/// Retro lo-fi bitcrusher (bit-depth quantization + sample-rate decimation).
+pub fn bitcrush(buf: &mut AudioBuffer, bits: f64, rate_hz: f64) {
+    let bits = bits.clamp(2.0, 24.0);
+    let levels = 2.0_f64.powf(bits - 1.0);
+    let step = (buf.sample_rate as f64 / rate_hz.clamp(400.0, buf.sample_rate as f64)).max(1.0);
+
+    let process = |samples: &mut [f32]| {
+        let mut acc = 0.0f64;
+        let mut hold = 0.0f32;
+        for s in samples.iter_mut() {
+            acc += 1.0;
+            if acc >= step {
+                acc -= step;
+                let q = ((*s as f64) * levels).round() / levels;
+                hold = q.clamp(-1.0, 1.0) as f32;
+            }
+            *s = hold;
+        }
+    };
+    process(&mut buf.left);
+    process(&mut buf.right);
+}
+
+/// Constant-power stereo panner (-1.0 = full left, 0.0 = center, +1.0 = full right).
+pub fn pan(buf: &mut AudioBuffer, position: f64) {
+    let p = position.clamp(-1.0, 1.0);
+    let angle = (p + 1.0) * FRAC_PI_4;
+    let gl = (angle.cos() * std::f64::consts::SQRT_2) as f32;
+    let gr = (angle.sin() * std::f64::consts::SQRT_2) as f32;
+    for i in 0..buf.len() {
+        let m = 0.5 * (buf.left[i] + buf.right[i]);
+        let s = 0.5 * (buf.left[i] - buf.right[i]);
+        // Preserve existing stereo while shifting image cleanly
+        buf.left[i] = (m + s) * gl * 0.7071;
+        buf.right[i] = (m - s) * gr * 0.7071;
+    }
+}
+
+/// Mid-Side stereo width adjustment (0.0 = mono, 1.0 = original, 2.0 = ultra wide).
+pub fn width(buf: &mut AudioBuffer, amount: f64) {
+    let w = amount.clamp(0.0, 2.5) as f32;
+    for i in 0..buf.len() {
+        let mid = 0.5 * (buf.left[i] + buf.right[i]);
+        let side = 0.5 * (buf.left[i] - buf.right[i]) * w;
+        buf.left[i] = mid + side;
+        buf.right[i] = mid - side;
+    }
+}
+
+/// Stereo quadrature-LFO chorus with linear-interpolated fractional delay.
+pub fn chorus(buf: &mut AudioBuffer, rate_hz: f64, depth_ms: f64, mix: f64) {
+    let sr = buf.sample_rate as f64;
+    let base_delay = 0.015 * sr;
+    let depth_samples = (depth_ms.clamp(0.5, 20.0) * 0.001) * sr;
+    let max_delay = (base_delay + depth_samples + 4.0).ceil() as usize;
+    let mix = mix.clamp(0.0, 1.0) as f32;
+    let dry = 1.0 - mix * 0.5;
+
+    let mut dl = vec![0.0f32; max_delay];
+    let mut dr = vec![0.0f32; max_delay];
+    let mut w = 0usize;
+
+    let read_frac = |line: &[f32], write_idx: usize, delay: f64| -> f32 {
+        let len = line.len();
+        let d_int = delay.floor() as usize;
+        let frac = (delay - d_int as f64) as f32;
+        let i0 = (write_idx + len - (d_int % len)) % len;
+        let i1 = (i0 + len - 1) % len;
+        line[i0] * (1.0 - frac) + line[i1] * frac
+    };
+
+    for i in 0..buf.len() {
+        let t = i as f64 / sr;
+        let lfo_l = (TAU * rate_hz * t).sin();
+        let lfo_r = (TAU * rate_hz * t + PI * 0.5).sin();
+        dl[w] = buf.left[i];
+        dr[w] = buf.right[i];
+        let wl = read_frac(&dl, w, base_delay + lfo_l * depth_samples);
+        let wr = read_frac(&dr, w, base_delay + lfo_r * depth_samples);
+        buf.left[i] = buf.left[i] * dry + wl * mix;
+        buf.right[i] = buf.right[i] * dry + wr * mix;
+        w = (w + 1) % max_delay;
+    }
+}
+
+/// Stereo / ping-pong delay with feedback lowpass damping.
+pub fn delay(buf: &mut AudioBuffer, time_sec: f64, feedback: f64, mix: f64, pingpong: bool) {
+    let sr = buf.sample_rate as f64;
+    let d_samples = ((time_sec.clamp(0.005, 2.0) * sr).round() as usize).max(1);
+    let fb = feedback.clamp(0.0, 0.92) as f32;
+    let mix = mix.clamp(0.0, 1.0) as f32;
+    let dry = 1.0 - mix * 0.35;
+
+    let mut line_l = vec![0.0f32; d_samples];
+    let mut line_r = vec![0.0f32; d_samples];
+    let mut idx = 0usize;
+    let mut lp_l = 0.0f32;
+    let mut lp_r = 0.0f32;
+
+    for i in 0..buf.len() {
+        let tap_l = line_l[idx];
+        let tap_r = line_r[idx];
+        // Gentle analog tape damping on feedback loop
+        lp_l = lp_l + 0.65 * (tap_l - lp_l);
+        lp_r = lp_r + 0.65 * (tap_r - lp_r);
+
+        let in_l = buf.left[i];
+        let in_r = buf.right[i];
+        if pingpong {
+            line_l[idx] = in_l + lp_r * fb;
+            line_r[idx] = in_r * 0.5 + lp_l * fb;
+        } else {
+            line_l[idx] = in_l + lp_l * fb;
+            line_r[idx] = in_r + lp_r * fb;
+        }
+        buf.left[i] = in_l * dry + tap_l * mix;
+        buf.right[i] = in_r * dry + tap_r * mix;
+        idx = (idx + 1) % d_samples;
+    }
+}
+
+/// 4-channel Hadamard Feedback Delay Network (FDN) stereo studio reverb
+/// with mutually prime delay lengths and one-pole high-frequency damping.
+pub fn reverb(buf: &mut AudioBuffer, room: f64, damp: f64, mix: f64) {
+    let sr = buf.sample_rate as f64;
+    let room = room.clamp(0.05, 0.98);
+    let damp = damp.clamp(0.05, 0.95) as f32;
+    let mix = mix.clamp(0.0, 1.0) as f32;
+    let dry = 1.0 - mix * 0.45;
+
+    // Mutually prime delay times in ms scaled by sample rate & room size
+    let base_ms = [29.7, 37.1, 41.9, 53.3];
+    let scale = 0.65 + room * 0.75;
+    let lens: [usize; 4] = [
+        ((base_ms[0] * scale * 0.001 * sr) as usize).max(64),
+        ((base_ms[1] * scale * 0.001 * sr) as usize).max(64),
+        ((base_ms[2] * scale * 0.001 * sr) as usize).max(64),
+        ((base_ms[3] * scale * 0.001 * sr) as usize).max(64),
+    ];
+
+    let mut lines: [Vec<f32>; 4] = [
+        vec![0.0; lens[0]],
+        vec![0.0; lens[1]],
+        vec![0.0; lens[2]],
+        vec![0.0; lens[3]],
+    ];
+    let mut idx = [0usize; 4];
+    let mut lp = [0.0f32; 4];
+    // Feedback gain mapped cleanly so small room = crisp slap, large room = lush tail
+    let fb = (0.45 + room * 0.46) as f32;
+
+    for i in 0..buf.len() {
+        let in_l = buf.left[i];
+        let in_r = buf.right[i];
+
+        let mut x = [0.0f32; 4];
+        for c in 0..4 {
+            let raw = lines[c][idx[c]];
+            lp[c] = raw * (1.0 - damp) + lp[c] * damp;
+            x[c] = lp[c] * fb;
+        }
+
+        // Unitary 4x4 Hadamard mixing matrix (1/2 * [[1,1,1,1],[1,-1,1,-1],[1,1,-1,-1],[1,-1,-1,1]])
+        let h0 = 0.5 * (x[0] + x[1] + x[2] + x[3]);
+        let h1 = 0.5 * (x[0] - x[1] + x[2] - x[3]);
+        let h2 = 0.5 * (x[0] + x[1] - x[2] - x[3]);
+        let h3 = 0.5 * (x[0] - x[1] - x[2] + x[3]);
+
+        lines[0][idx[0]] = in_l * 0.5 + h0;
+        lines[1][idx[1]] = in_r * 0.5 + h1;
+        lines[2][idx[2]] = in_l * 0.5 + h2;
+        lines[3][idx[3]] = in_r * 0.5 + h3;
+
+        for c in 0..4 {
+            idx[c] = (idx[c] + 1) % lens[c];
+        }
+
+        let wet_l = (x[0] + x[2]) * 0.55;
+        let wet_r = (x[1] + x[3]) * 0.55;
+        buf.left[i] = in_l * dry + wet_l * mix;
+        buf.right[i] = in_r * dry + wet_r * mix;
+    }
+}
+
+pub fn tremolo(buf: &mut AudioBuffer, rate_hz: f64, depth: f64) {
+    let sr = buf.sample_rate as f64;
+    let depth = depth.clamp(0.0, 1.0);
+    for i in 0..buf.len() {
+        let lfo = 0.5 * (1.0 + (TAU * rate_hz * (i as f64 / sr)).sin());
+        let g = (1.0 - depth + depth * lfo) as f32;
+        buf.left[i] *= g;
+        buf.right[i] *= g;
+    }
+}
+
+pub fn reverse(buf: &mut AudioBuffer) {
+    buf.left.reverse();
+    buf.right.reverse();
+}
+
+pub fn trim(buf: &mut AudioBuffer, start_sec: f64, end_sec: f64) {
+    let sr = buf.sample_rate as f64;
+    let s = ((start_sec.max(0.0) * sr).round() as usize).min(buf.len());
+    let e = ((end_sec.max(start_sec) * sr).round() as usize).min(buf.len());
+    buf.left = buf.left[s..e].to_vec();
+    buf.right = buf.right[s..e].to_vec();
+}
+
+pub fn repeat_loop(buf: &mut AudioBuffer, times: usize) {
+    let times = times.clamp(1, 32);
+    if times == 1 {
+        return;
+    }
+    let orig_l = buf.left.clone();
+    let orig_r = buf.right.clone();
+    buf.left.reserve(orig_l.len() * (times - 1));
+    buf.right.reserve(orig_r.len() * (times - 1));
+    for _ in 1..times {
+        buf.left.extend_from_slice(&orig_l);
+        buf.right.extend_from_slice(&orig_r);
+    }
+}
+
+/// Measure ITU-R BS.1770-4 K-weighted integrated loudness in LUFS.
+pub fn measure_lufs(buf: &AudioBuffer) -> f64 {
+    if buf.is_empty() {
+        return -120.0;
+    }
+    // Pre-filter Stage 1 (high shelf +4 dB @ ~1681 Hz) + Stage 2 (RLB high-pass @ ~38 Hz)
+    // Exact bilinear biquad coefficients for 48kHz / 44.1kHz approximation
+    let sr = buf.sample_rate as f64;
+    let shelf = biquad_high_shelf(sr, 1681.97, 0.7071752369554196, 3.999843853973347);
+    let hpf = biquad_highpass(sr, 38.13547087602444, 0.5003270373238773);
+
+    let filter_ch = |samples: &[f32]| -> Vec<f64> {
+        let mut s1 = [0.0f64; 2];
+        let mut s2 = [0.0f64; 2];
+        let mut out = Vec::with_capacity(samples.len());
+        for &v in samples {
+            let y1 = shelf.tick(v as f64, &mut s1);
+            let y2 = hpf.tick(y1, &mut s2);
+            out.push(y2);
+        }
+        out
+    };
+
+    let kl = filter_ch(&buf.left);
+    let kr = filter_ch(&buf.right);
+
+    // Compute mean square across whole signal (with absolute gate at -70 LUFS)
+    let block = ((0.400 * sr) as usize).max(1).min(buf.len());
+    let step = ((0.100 * sr) as usize).max(1);
+    let mut energies = Vec::new();
+    let mut start = 0usize;
+    while start + block <= buf.len() {
+        let mut sum = 0.0;
+        for i in start..start + block {
+            sum += kl[i] * kl[i] + kr[i] * kr[i];
+        }
+        let mean = sum / block as f64;
+        if mean > 0.0 {
+            let lufs = -0.691 + 10.0 * mean.log10();
+            if lufs > -70.0 {
+                energies.push(mean);
+            }
+        }
+        start += step;
+    }
+
+    if energies.is_empty() {
+        // Fallback for very short SFX (< 400ms): full-buffer K-weighted mean square
+        let mut sum = 0.0;
+        for i in 0..buf.len() {
+            sum += kl[i] * kl[i] + kr[i] * kr[i];
+        }
+        let mean = sum / buf.len() as f64;
+        if mean <= 1e-12 {
+            return -120.0;
+        }
+        return -0.691 + 10.0 * mean.log10();
+    }
+
+    let mean_all: f64 = energies.iter().sum::<f64>() / energies.len() as f64;
+    let rel_thresh = -0.691 + 10.0 * mean_all.log10() - 10.0;
+    let gated: Vec<f64> = energies
+        .into_iter()
+        .filter(|&e| -0.691 + 10.0 * e.log10() >= rel_thresh)
+        .collect();
+    let final_mean = if gated.is_empty() {
+        mean_all
+    } else {
+        gated.iter().sum::<f64>() / gated.len() as f64
+    };
+    if final_mean <= 1e-12 {
+        -120.0
+    } else {
+        -0.691 + 10.0 * final_mean.log10()
+    }
+}
+
+/// Normalize buffer to target integrated LUFS (or target peak dBFS).
+pub fn normalize_lufs(buf: &mut AudioBuffer, target_lufs: f64) {
+    let cur = measure_lufs(buf);
+    if cur <= -110.0 {
+        return;
+    }
+    let delta_db = (target_lufs - cur).clamp(-40.0, 40.0);
+    let gain = db_to_linear(delta_db) as f32;
+    buf.scale(gain);
+}
+
+pub fn normalize_peak(buf: &mut AudioBuffer, target_db: f64) {
+    let peak = buf.peak_linear();
+    if peak <= 1e-9 {
+        return;
+    }
+    let target_lin = db_to_linear(target_db.min(0.0));
+    buf.scale((target_lin / peak) as f32);
+}
+
+/// Smooth brickwall true-peak limiter with fast lookahead-like envelope & soft-knee saturation.
+pub fn limit(buf: &mut AudioBuffer, ceiling_db: f64) {
+    let ceiling = db_to_linear(ceiling_db.min(-0.05));
+    let sr = buf.sample_rate as f64;
+    let release_coeff = (-1.0 / (0.045 * sr)).exp();
+    let mut gain = 1.0f64;
+
+    for i in 0..buf.len() {
+        let peak = (buf.left[i].abs().max(buf.right[i].abs()) as f64).max(1e-9);
+        let desired = if peak > ceiling { ceiling / peak } else { 1.0 };
+        if desired < gain {
+            gain = desired; // Instant brickwall catch
+        } else {
+            gain = release_coeff * gain + (1.0 - release_coeff) * desired;
+        }
+        buf.left[i] = ((buf.left[i] as f64 * gain).clamp(-ceiling, ceiling)) as f32;
+        buf.right[i] = ((buf.right[i] as f64 * gain).clamp(-ceiling, ceiling)) as f32;
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Biquad {
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+}
+
+impl Biquad {
+    #[inline]
+    fn tick(&self, x: f64, s: &mut [f64; 2]) -> f64 {
+        let y = self.b0 * x + s[0];
+        s[0] = self.b1 * x - self.a1 * y + s[1];
+        s[1] = self.b2 * x - self.a2 * y;
+        y
+    }
+}
+
+fn biquad_high_shelf(sr: f64, fc: f64, q: f64, gain_db: f64) -> Biquad {
+    let a = 10.0_f64.powf(gain_db / 40.0);
+    let w0 = TAU * fc / sr;
+    let cos_w0 = w0.cos();
+    let sin_w0 = w0.sin();
+    let alpha = sin_w0 / (2.0 * q);
+    let two_sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
+
+    let b0 = a * ((a + 1.0) + (a - 1.0) * cos_w0 + two_sqrt_a_alpha);
+    let b1 = -2.0 * a * ((a - 1.0) + (a + 1.0) * cos_w0);
+    let b2 = a * ((a + 1.0) + (a - 1.0) * cos_w0 - two_sqrt_a_alpha);
+    let a0 = (a + 1.0) - (a - 1.0) * cos_w0 + two_sqrt_a_alpha;
+    let a1 = 2.0 * ((a - 1.0) - (a + 1.0) * cos_w0);
+    let a2 = (a + 1.0) - (a - 1.0) * cos_w0 - two_sqrt_a_alpha;
+    Biquad {
+        b0: b0 / a0,
+        b1: b1 / a0,
+        b2: b2 / a0,
+        a1: a1 / a0,
+        a2: a2 / a0,
+    }
+}
+
+fn biquad_highpass(sr: f64, fc: f64, q: f64) -> Biquad {
+    let w0 = TAU * fc / sr;
+    let cos_w0 = w0.cos();
+    let sin_w0 = w0.sin();
+    let alpha = sin_w0 / (2.0 * q);
+
+    let b0 = (1.0 + cos_w0) * 0.5;
+    let b1 = -(1.0 + cos_w0);
+    let b2 = (1.0 + cos_w0) * 0.5;
+    let a0 = 1.0 + alpha;
+    let a1 = -2.0 * cos_w0;
+    let a2 = 1.0 - alpha;
+    Biquad {
+        b0: b0 / a0,
+        b1: b1 / a0,
+        b2: b2 / a0,
+        a1: a1 / a0,
+        a2: a2 / a0,
+    }
+}

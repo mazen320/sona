@@ -1,0 +1,24 @@
+# Cinematic Boss Impact — Sub Drop + Metallic Clang + Low Brass Rumble
+duration 2.2s
+seed 777
+
+let drop = kick(freq=170Hz, end=30Hz, decay=680ms, punch=1.3, dur=1.4s)
+let clang = at(10ms, fm(520Hz, ratio=1.414, index=6.8, decay=420ms, dur=1.1s)
+  |> bpf(1450Hz, q=1.8)
+  |> drive(2.2)
+  |> env(attack=2ms, decay=700ms, sustain=0.0, release=220ms)
+  |> gain(-5dB))
+let brass = at(40ms, pad("D5", detune=16, voices=5, dur=1.8s)
+  |> ladder(cutoff=780Hz, res=0.35)
+  |> drive(1.8)
+  |> env(attack=45ms, decay=950ms, sustain=0.15, release=550ms)
+  |> gain(-7dB))
+let shockwave = noise(brown)
+  |> lpf(520Hz)
+  |> env(attack=5ms, decay=900ms, sustain=0.0, release=450ms)
+  |> gain(-4dB)
+
+mix(drop, clang, brass, shockwave)
+  |> reverb(room=0.78, damp=0.52, mix=0.35)
+  |> normalize(-11LUFS)
+  |> limit(-1dB)

@@ -1,0 +1,16 @@
+# Boutique Hardware-Style Startup Chime
+duration 1.5s
+seed 505
+
+let sub = sine(C3) |> env(attack=20ms, decay=900ms, sustain=0.0, release=300ms) |> gain(-9dB)
+let bloom = pad("Cmaj9", detune=14, voices=4, dur=1.4s)
+  |> ladder(cutoff=2600Hz, res=0.28)
+  |> env(attack=30ms, decay=850ms, sustain=0.1, release=350ms)
+  |> gain(-6dB)
+let chime = at(45ms, seq("G5 C6 E6", step=75ms, synth=bell, gate=2.8))
+
+mix(sub, bloom, chime)
+  |> chorus(rate=1.1Hz, depth=4.5ms, mix=0.32)
+  |> reverb(room=0.62, damp=0.38, mix=0.34)
+  |> normalize(-14LUFS)
+  |> limit(-1dB)

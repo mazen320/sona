@@ -1,0 +1,425 @@
+#![forbid(unsafe_code)]
+
+use std::env;
+use std::fs;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::process;
+use std::time::Instant;
+
+use sona::analysis;
+use sona::dsl::{self, RenderOptions};
+use sona::json::Json;
+use sona::mcp;
+use sona::png;
+use sona::presets::{PRESETS, find_preset};
+use sona::studio_server;
+use sona::wav::{self, WavFormat};
+
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if let Err(err) = run(&args) {
+        eprintln!("sona error: {}", err);
+        process::exit(1);
+    }
+}
+
+fn run(args: &[String]) -> Result<(), String> {
+    if args.is_empty() {
+        print_help();
+        return Ok(());
+    }
+
+    match args[0].as_str() {
+        "render" => cmd_render(&args[1..]),
+        "inspect" => cmd_inspect(&args[1..]),
+        "presets" => cmd_presets(&args[1..]),
+        "check" => cmd_check(&args[1..]),
+        "batch" => cmd_batch(&args[1..]),
+        "mcp" => mcp::run_stdio(),
+        "studio" => cmd_studio(&args[1..]),
+        "docs" | "reference" => {
+            println!("{}", dsl::dsl_reference());
+            Ok(())
+        }
+        "-v" | "--version" | "version" => {
+            println!("sona {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        "-h" | "--help" | "help" => {
+            print_help();
+            Ok(())
+        }
+        other => Err(format!(
+            "Unknown command '{}'. Run `sona --help` for usage.",
+            other
+        )),
+    }
+}
+
+fn cmd_render(args: &[String]) -> Result<(), String> {
+    let mut input_file: Option<String> = None;
+    let mut inline_code: Option<String> = None;
+    let mut preset_name: Option<String> = None;
+    let mut out_wav: Option<String> = None;
+    let mut out_png: Option<String> = None;
+    let mut sample_rate: Option<u32> = None;
+    let mut seed: Option<u64> = None;
+    let mut json_out = false;
+    let mut float32 = false;
+
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-e" | "--eval" => {
+                i += 1;
+                inline_code = Some(args.get(i).ok_or("Missing argument for -e")?.clone());
+            }
+            "--preset" | "-p" => {
+                i += 1;
+                preset_name = Some(args.get(i).ok_or("Missing argument for --preset")?.clone());
+            }
+            "-o" | "--out" => {
+                i += 1;
+                out_wav = Some(args.get(i).ok_or("Missing argument for -o")?.clone());
+            }
+            "--png" | "--proof" => {
+                i += 1;
+                out_png = Some(args.get(i).ok_or("Missing argument for --png")?.clone());
+            }
+            "--rate" | "-r" => {
+                i += 1;
+                let s = args.get(i).ok_or("Missing argument for --rate")?;
+                sample_rate = Some(s.parse().map_err(|_| format!("Invalid sample rate '{}'", s))?);
+            }
+            "--seed" => {
+                i += 1;
+                let s = args.get(i).ok_or("Missing argument for --seed")?;
+                seed = Some(s.parse().map_err(|_| format!("Invalid seed '{}'", s))?);
+            }
+            "--json" => json_out = true,
+            "--f32" => float32 = true,
+            flag if flag.starts_with('-') && flag != "-" => {
+                return Err(format!("Unknown flag '{}' in render", flag));
+            }
+            pos => {
+                if input_file.is_none() {
+                    input_file = Some(pos.to_string());
+                } else {
+                    return Err(format!("Unexpected positional argument '{}'", pos));
+                }
+            }
+        }
+        i += 1;
+    }
+
+    let (source, title) = if let Some(p) = preset_name {
+        let preset = find_preset(&p).ok_or_else(|| format!("Unknown preset '{}'", p))?;
+        (preset.code.to_string(), preset.name.to_string())
+    } else if let Some(code) = inline_code {
+        (code, "INLINE".to_string())
+    } else if let Some(file) = input_file {
+        if file == "-" {
+            let mut s = String::new();
+            io::stdin()
+                .read_to_string(&mut s)
+                .map_err(|e| format!("Failed reading stdin: {}", e))?;
+            (s, "STDIN".to_string())
+        } else {
+            let s = fs::read_to_string(&file)
+                .map_err(|e| format!("Failed to read '{}': {}", file, e))?;
+            let stem = Path::new(&file)
+                .file_stem()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&file)
+                .to_string();
+            (s, stem)
+        }
+    } else {
+        return Err("Provide a .sona file, `-e \"code\"`, or `--preset <name>`".to_string());
+    };
+
+    let opts = RenderOptions {
+        sample_rate_override: sample_rate,
+        seed_override: seed,
+    };
+
+    let t0 = Instant::now();
+    let buf = dsl::render_source(&source, &opts)?;
+    let render_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    let report = analysis::analyze(&buf);
+    let wav_fmt = if float32 {
+        WavFormat::Float32
+    } else {
+        WavFormat::Pcm16
+    };
+    let wav_bytes = wav::encode_wav(&buf, wav_fmt);
+
+    let wav_path = out_wav.unwrap_or_else(|| format!("{}.wav", title.to_ascii_lowercase()));
+    if let Some(parent) = Path::new(&wav_path).parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+    }
+    fs::write(&wav_path, &wav_bytes)
+        .map_err(|e| format!("Failed to write '{}': {}", wav_path, e))?;
+
+    if let Some(ref png_path) = out_png {
+        let png_bytes = png::render_proof_png(&buf, &report, &title);
+        if let Some(parent) = Path::new(png_path).parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+        }
+        fs::write(png_path, &png_bytes)
+            .map_err(|e| format!("Failed to write '{}': {}", png_path, e))?;
+    }
+
+    if json_out {
+        let payload = Json::obj([
+            ("output_wav", Json::str(&wav_path)),
+            (
+                "output_png",
+                out_png.as_ref().map(|p| Json::str(p)).unwrap_or(Json::Null),
+            ),
+            ("wav_bytes", Json::num(wav_bytes.len() as f64)),
+            ("render_ms", Json::num((render_ms * 100.0).round() / 100.0)),
+            ("analysis", report.to_json()),
+        ]);
+        println!("{}", payload.to_pretty_string());
+    } else {
+        println!(
+            "Rendered {} ({:.2}s, {} Hz, {:.1} KB) in {:.1}ms | QA: {} | Peak: {:.1} dBFS | LUFS: {:.1} | Centroid: {:.0} Hz",
+            wav_path,
+            report.duration_sec,
+            report.sample_rate,
+            wav_bytes.len() as f64 / 1024.0,
+            render_ms,
+            report.verdict.to_uppercase(),
+            report.peak_dbfs,
+            report.integrated_lufs,
+            report.spectral_centroid_hz
+        );
+        if let Some(ref p) = out_png {
+            println!("Visual proof written to {}", p);
+        }
+        for note in &report.notes {
+            println!("  {}", note);
+        }
+    }
+    Ok(())
+}
+
+fn cmd_inspect(args: &[String]) -> Result<(), String> {
+    let mut wav_path: Option<String> = None;
+    let mut out_png: Option<String> = None;
+    let mut json_out = false;
+
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--png" | "--proof" => {
+                i += 1;
+                out_png = Some(args.get(i).ok_or("Missing argument for --png")?.clone());
+            }
+            "--json" => json_out = true,
+            pos => wav_path = Some(pos.to_string()),
+        }
+        i += 1;
+    }
+
+    let path = wav_path.ok_or("Usage: sona inspect <file.wav> [--png proof.png] [--json]")?;
+    let bytes = fs::read(&path).map_err(|e| format!("Cannot read '{}': {}", path, e))?;
+    let buf = wav::decode_wav(&bytes)?;
+    let report = analysis::analyze(&buf);
+
+    if let Some(ref png_path) = out_png {
+        let png_bytes = png::render_proof_png(&buf, &report, &path);
+        fs::write(png_path, &png_bytes)
+            .map_err(|e| format!("Failed writing '{}': {}", png_path, e))?;
+    }
+
+    if json_out {
+        println!("{}", report.to_json().to_pretty_string());
+    } else {
+        println!(
+            "Inspected {} ({:.2}s, {} Hz) | QA: {} | Peak: {:.1} dBFS | RMS: {:.1} dBFS | LUFS: {:.1} | Clipping: {}",
+            path,
+            report.duration_sec,
+            report.sample_rate,
+            report.verdict.to_uppercase(),
+            report.peak_dbfs,
+            report.rms_dbfs,
+            report.integrated_lufs,
+            report.clipping_samples
+        );
+        for note in &report.notes {
+            println!("  {}", note);
+        }
+    }
+    Ok(())
+}
+
+fn cmd_presets(args: &[String]) -> Result<(), String> {
+    if let Some(name) = args.first() {
+        if name == "--json" {
+            let items: Vec<Json> = PRESETS
+                .iter()
+                .map(|p| {
+                    Json::obj([
+                        ("name", Json::str(p.name)),
+                        ("category", Json::str(p.category)),
+                        ("description", Json::str(p.description)),
+                    ])
+                })
+                .collect();
+            println!("{}", Json::Array(items).to_pretty_string());
+            return Ok(());
+        }
+        let p = find_preset(name).ok_or_else(|| format!("Unknown preset '{}'", name))?;
+        println!("{}", p.code);
+        return Ok(());
+    }
+    println!("{:<22} {:<9} {}", "PRESET", "CATEGORY", "DESCRIPTION");
+    println!("{}", "-".repeat(78));
+    for p in PRESETS {
+        println!("{:<22} {:<9} {}", p.name, p.category, p.description);
+    }
+    Ok(())
+}
+
+fn cmd_check(args: &[String]) -> Result<(), String> {
+    let path = args
+        .first()
+        .ok_or("Usage: sona check <file.sona>")?;
+    let src = fs::read_to_string(path).map_err(|e| format!("Failed reading '{}': {}", path, e))?;
+    dsl::validate_source(&src)?;
+    println!("OK: {} is valid", path);
+    Ok(())
+}
+
+fn cmd_batch(args: &[String]) -> Result<(), String> {
+    let mut in_dir: Option<String> = None;
+    let mut out_dir = "dist-audio".to_string();
+    let mut with_png = false;
+
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-o" | "--out" => {
+                i += 1;
+                out_dir = args.get(i).ok_or("Missing argument for -o")?.clone();
+            }
+            "--png" => with_png = true,
+            pos => in_dir = Some(pos.to_string()),
+        }
+        i += 1;
+    }
+
+    let src_dir = in_dir.ok_or("Usage: sona batch <input_dir> -o <output_dir> [--png]")?;
+    fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+
+    let mut entries: Vec<PathBuf> = fs::read_dir(&src_dir)
+        .map_err(|e| format!("Cannot read '{}': {}", src_dir, e))?
+        .filter_map(|e| e.ok().map(|d| d.path()))
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("sona"))
+        .collect();
+    entries.sort();
+
+    if entries.is_empty() {
+        return Err(format!("No .sona files found in '{}'", src_dir));
+    }
+
+    let mut manifest = Vec::new();
+    let t_all = Instant::now();
+
+    for path in entries {
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("asset")
+            .to_string();
+        let code = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let buf = dsl::render_source(&code, &RenderOptions::default())
+            .map_err(|e| format!("{}: {}", path.display(), e))?;
+        let report = analysis::analyze(&buf);
+        let wav_path = Path::new(&out_dir).join(format!("{}.wav", stem));
+        fs::write(&wav_path, wav::encode_wav(&buf, WavFormat::Pcm16)).map_err(|e| e.to_string())?;
+        if with_png {
+            let png_path = Path::new(&out_dir).join(format!("{}.png", stem));
+            fs::write(&png_path, png::render_proof_png(&buf, &report, &stem))
+                .map_err(|e| e.to_string())?;
+        }
+        println!(
+            "  [{}] {} -> {} ({:.2}s, {:.1} LUFS)",
+            report.verdict.to_uppercase(),
+            path.display(),
+            wav_path.display(),
+            report.duration_sec,
+            report.integrated_lufs
+        );
+        manifest.push(Json::obj([
+            ("name", Json::str(&stem)),
+            ("source", Json::str(path.display().to_string())),
+            ("wav", Json::str(wav_path.display().to_string())),
+            ("analysis", report.to_json()),
+        ]));
+    }
+
+    let manifest_path = Path::new(&out_dir).join("manifest.json");
+    fs::write(&manifest_path, Json::Array(manifest).to_pretty_string())
+        .map_err(|e| e.to_string())?;
+    println!(
+        "Batch complete in {:.1}ms -> {}",
+        t_all.elapsed().as_secs_f64() * 1000.0,
+        manifest_path.display()
+    );
+    Ok(())
+}
+
+fn cmd_studio(args: &[String]) -> Result<(), String> {
+    let mut host = "127.0.0.1".to_string();
+    let mut port = 4410u16;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--port" | "-p" => {
+                i += 1;
+                let s = args.get(i).ok_or("Missing port")?;
+                port = s.parse().map_err(|_| format!("Invalid port '{}'", s))?;
+            }
+            "--host" => {
+                i += 1;
+                host = args.get(i).ok_or("Missing host")?.clone();
+            }
+            other => return Err(format!("Unknown studio flag '{}'", other)),
+        }
+        i += 1;
+    }
+    studio_server::serve(&host, port)
+}
+
+fn print_help() {
+    println!(
+        r#"sona {} — Pure-Rust declarative procedural audio & sound-design engine for AI agents
+
+USAGE:
+  sona render <file.sona | -e "code" | --preset NAME> [-o out.wav] [--png proof.png] [--rate 48000] [--seed N] [--json]
+  sona inspect <file.wav> [--png proof.png] [--json]
+  sona presets [NAME | --json]
+  sona check <file.sona>
+  sona batch <dir> -o <out_dir> [--png]
+  sona studio [--port 4410] [--host 127.0.0.1]
+  sona mcp
+  sona docs
+
+EXAMPLES:
+  sona render --preset ui-confirm -o confirm.wav --png confirm.png
+  sona render -e 'bell(E6) |> reverb(room=0.5, mix=0.3) |> normalize(-14LUFS) |> limit(-1dB)' -o chime.wav
+  sona studio --port 4410
+  sona mcp
+"#,
+        env!("CARGO_PKG_VERSION")
+    );
+}

@@ -1,0 +1,320 @@
+//! Recursive-descent parser for `.sona` scripts.
+
+use crate::dsl::ast::{Arg, BinOp, Directive, Expr, Program, Span, Stmt, Unit};
+use crate::dsl::lexer::{Token, TokenKind, tokenize};
+
+pub fn parse(src: &str) -> Result<Program, String> {
+    let tokens = tokenize(src)?;
+    let mut p = Parser { tokens, pos: 0 };
+    p.parse_program()
+}
+
+struct Parser {
+    tokens: Vec<Token>,
+    pos: usize,
+}
+
+impl Parser {
+    fn cur(&self) -> &Token {
+        &self.tokens[self.pos.min(self.tokens.len() - 1)]
+    }
+
+    fn peek(&self, offset: usize) -> &Token {
+        &self.tokens[(self.pos + offset).min(self.tokens.len() - 1)]
+    }
+
+    fn advance(&mut self) -> Token {
+        let tok = self.cur().clone();
+        if self.pos < self.tokens.len() - 1 {
+            self.pos += 1;
+        }
+        tok
+    }
+
+    fn eat_semis(&mut self) {
+        while matches!(self.cur().kind, TokenKind::Semi) {
+            self.advance();
+        }
+    }
+
+    fn parse_program(&mut self) -> Result<Program, String> {
+        let mut directives = Vec::new();
+        let mut statements = Vec::new();
+
+        self.eat_semis();
+        while !matches!(self.cur().kind, TokenKind::Eof) {
+            // Directives: `bpm 120`, `duration 2s`, `rate 48000`, `seed 42`
+            if let TokenKind::Ident(ref kw) = self.cur().kind {
+                let is_directive = matches!(
+                    kw.as_str(),
+                    "bpm" | "duration" | "dur" | "rate" | "sample_rate" | "seed"
+                ) && !matches!(self.peek(1).kind, TokenKind::LParen | TokenKind::Eq);
+
+                if is_directive {
+                    let kw = kw.clone();
+                    let span = self.advance().span;
+                    let (val, unit) = self.parse_directive_number(&kw)?;
+                    match kw.as_str() {
+                        "bpm" => directives.push(Directive::Bpm(val, span)),
+                        "duration" | "dur" => directives.push(Directive::Duration(val, unit, span)),
+                        "rate" | "sample_rate" => {
+                            directives.push(Directive::SampleRate(val.round() as u32, span))
+                        }
+                        "seed" => directives.push(Directive::Seed(val.max(0.0) as u64, span)),
+                        _ => unreachable!(),
+                    }
+                    self.eat_semis();
+                    continue;
+                }
+
+                if kw == "let" {
+                    let span = self.advance().span;
+                    let name = match self.advance().kind {
+                        TokenKind::Ident(id) => id,
+                        other => {
+                            return Err(format!(
+                                "Line {}, col {}: expected variable name after 'let', found {:?}",
+                                span.line, span.col, other
+                            ));
+                        }
+                    };
+                    if !matches!(self.cur().kind, TokenKind::Eq) {
+                        return Err(format!(
+                            "Line {}, col {}: expected '=' after 'let {}'",
+                            self.cur().span.line,
+                            self.cur().span.col,
+                            name
+                        ));
+                    }
+                    self.advance();
+                    let value = self.parse_expr()?;
+                    statements.push(Stmt::Let { name, value, span });
+                    self.eat_semis();
+                    continue;
+                }
+            }
+
+            let expr = self.parse_expr()?;
+            statements.push(Stmt::Expr(expr));
+            self.eat_semis();
+        }
+
+        if statements.is_empty() {
+            return Err("Empty .sona program: expected at least one audio expression".to_string());
+        }
+
+        Ok(Program {
+            directives,
+            statements,
+        })
+    }
+
+    fn parse_directive_number(&mut self, kw: &str) -> Result<(f64, Unit), String> {
+        let tok = self.advance();
+        match tok.kind {
+            TokenKind::Number(v, u) => Ok((v, u)),
+            _ => Err(format!(
+                "Line {}, col {}: directive '{}' expects a numeric value",
+                tok.span.line, tok.span.col, kw
+            )),
+        }
+    }
+
+    fn parse_expr(&mut self) -> Result<Expr, String> {
+        self.parse_pipe()
+    }
+
+    fn parse_pipe(&mut self) -> Result<Expr, String> {
+        let mut expr = self.parse_add()?;
+        while matches!(self.cur().kind, TokenKind::Pipe) {
+            self.advance();
+            let tok = self.advance();
+            let (stage_name, span) = match tok.kind {
+                TokenKind::Ident(id) => (id, tok.span),
+                _ => {
+                    return Err(format!(
+                        "Line {}, col {}: expected processor name after '|>'",
+                        tok.span.line, tok.span.col
+                    ));
+                }
+            };
+            let args = if matches!(self.cur().kind, TokenKind::LParen) {
+                self.parse_arg_list()?
+            } else {
+                Vec::new()
+            };
+            expr = Expr::Pipe {
+                input: Box::new(expr),
+                stage_name,
+                args,
+                span,
+            };
+        }
+        Ok(expr)
+    }
+
+    fn parse_add(&mut self) -> Result<Expr, String> {
+        let mut left = self.parse_mul()?;
+        while matches!(self.cur().kind, TokenKind::Plus | TokenKind::Minus) {
+            let tok = self.advance();
+            let op = match tok.kind {
+                TokenKind::Plus => BinOp::Add,
+                TokenKind::Minus => BinOp::Sub,
+                _ => unreachable!(),
+            };
+            let right = self.parse_mul()?;
+            left = Expr::Binary {
+                op,
+                left: Box::new(left),
+                right: Box::new(right),
+                span: tok.span,
+            };
+        }
+        Ok(left)
+    }
+
+    fn parse_mul(&mut self) -> Result<Expr, String> {
+        let mut left = self.parse_unary()?;
+        while matches!(self.cur().kind, TokenKind::Star | TokenKind::Slash) {
+            let tok = self.advance();
+            let op = match tok.kind {
+                TokenKind::Star => BinOp::Mul,
+                TokenKind::Slash => BinOp::Div,
+                _ => unreachable!(),
+            };
+            let right = self.parse_unary()?;
+            left = Expr::Binary {
+                op,
+                left: Box::new(left),
+                right: Box::new(right),
+                span: tok.span,
+            };
+        }
+        Ok(left)
+    }
+
+    fn parse_unary(&mut self) -> Result<Expr, String> {
+        if matches!(self.cur().kind, TokenKind::Minus) {
+            let span = self.advance().span;
+            let expr = self.parse_unary()?;
+            return Ok(Expr::UnaryNeg {
+                expr: Box::new(expr),
+                span,
+            });
+        }
+        if matches!(self.cur().kind, TokenKind::Plus) {
+            self.advance();
+            return self.parse_unary();
+        }
+        self.parse_primary()
+    }
+
+    fn parse_primary(&mut self) -> Result<Expr, String> {
+        let tok = self.advance();
+        match tok.kind {
+            TokenKind::Number(value, unit) => Ok(Expr::Number {
+                value,
+                unit,
+                span: tok.span,
+            }),
+            TokenKind::String(value) => Ok(Expr::String {
+                value,
+                span: tok.span,
+            }),
+            TokenKind::Ident(name) => {
+                if name == "true" {
+                    return Ok(Expr::Bool {
+                        value: true,
+                        span: tok.span,
+                    });
+                }
+                if name == "false" {
+                    return Ok(Expr::Bool {
+                        value: false,
+                        span: tok.span,
+                    });
+                }
+                if matches!(self.cur().kind, TokenKind::LParen) {
+                    let args = self.parse_arg_list()?;
+                    Ok(Expr::Call {
+                        name,
+                        args,
+                        span: tok.span,
+                    })
+                } else {
+                    Ok(Expr::Ident {
+                        name,
+                        span: tok.span,
+                    })
+                }
+            }
+            TokenKind::LParen => {
+                let inner = self.parse_expr()?;
+                if !matches!(self.cur().kind, TokenKind::RParen) {
+                    return Err(format!(
+                        "Line {}, col {}: expected ')' to close expression",
+                        self.cur().span.line,
+                        self.cur().span.col
+                    ));
+                }
+                self.advance();
+                Ok(inner)
+            }
+            other => Err(format!(
+                "Line {}, col {}: unexpected token {:?}",
+                tok.span.line, tok.span.col, other
+            )),
+        }
+    }
+
+    fn parse_arg_list(&mut self) -> Result<Vec<Arg>, String> {
+        let open = self.advance(); // '('
+        let mut args = Vec::new();
+        if matches!(self.cur().kind, TokenKind::RParen) {
+            self.advance();
+            return Ok(args);
+        }
+        loop {
+            let span: Span = self.cur().span;
+            // Named argument: `ident = expr`
+            let name = if matches!(self.cur().kind, TokenKind::Ident(_))
+                && matches!(self.peek(1).kind, TokenKind::Eq)
+            {
+                if let TokenKind::Ident(id) = self.advance().kind {
+                    self.advance(); // '='
+                    Some(id)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let value = self.parse_expr()?;
+            args.push(Arg { name, value, span });
+
+            match self.cur().kind {
+                TokenKind::Comma => {
+                    self.advance();
+                    // Allow trailing comma before ')'
+                    if matches!(self.cur().kind, TokenKind::RParen) {
+                        self.advance();
+                        break;
+                    }
+                }
+                TokenKind::RParen => {
+                    self.advance();
+                    break;
+                }
+                _ => {
+                    return Err(format!(
+                        "Line {}, col {}: expected ',' or ')' in argument list (opened at line {})",
+                        self.cur().span.line,
+                        self.cur().span.col,
+                        open.span.line
+                    ));
+                }
+            }
+        }
+        Ok(args)
+    }
+}

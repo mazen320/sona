@@ -1,0 +1,1076 @@
+//! Evaluator for `.sona` AST -> stereo `AudioBuffer`.
+
+use std::collections::HashMap;
+
+use crate::dsp::{
+    AudioBuffer, DEFAULT_SAMPLE_RATE, Rng, db_to_linear,
+    effects::{self, FilterMode},
+    generators::{self, NoiseColor},
+    parse_chord_hz, parse_note_hz,
+};
+use crate::dsl::ast::{Arg, BinOp, Directive, Expr, Program, Span, Stmt, Unit};
+
+#[derive(Debug, Clone)]
+pub struct RenderOptions {
+    pub sample_rate_override: Option<u32>,
+    pub seed_override: Option<u64>,
+}
+
+impl Default for RenderOptions {
+    fn default() -> Self {
+        Self {
+            sample_rate_override: None,
+            seed_override: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum Value {
+    Audio(AudioBuffer),
+    Number(f64, Unit),
+    String(String),
+    Bool(bool),
+}
+
+struct EvalContext {
+    sample_rate: u32,
+    bpm: f64,
+    duration_sec: f64,
+    rng: Rng,
+    vars: HashMap<String, Value>,
+}
+
+impl EvalContext {
+    fn default_frames(&self) -> usize {
+        ((self.duration_sec * self.sample_rate as f64).round() as usize).max(1)
+    }
+
+    fn to_seconds(&self, val: f64, unit: Unit) -> f64 {
+        match unit {
+            Unit::Ms => val * 0.001,
+            Unit::Sec | Unit::None => val,
+            Unit::Beats => val * (60.0 / self.bpm.max(1.0)),
+            _ => val,
+        }
+    }
+
+    fn to_hz(&self, v: &Value, span: Span) -> Result<f64, String> {
+        match v {
+            Value::Number(n, Unit::KHz) => Ok(*n * 1000.0),
+            Value::Number(n, _) => Ok(*n),
+            Value::String(s) => parse_note_hz(s).ok_or_else(|| {
+                format!(
+                    "Line {}, col {}: '{}' is not a valid note (e.g. C4, F#5, Bb2) or frequency",
+                    span.line, span.col, s
+                )
+            }),
+            _ => Err(format!(
+                "Line {}, col {}: expected frequency in Hz or note name",
+                span.line, span.col
+            )),
+        }
+    }
+
+    fn to_gain_linear(&self, v: &Value, span: Span) -> Result<f64, String> {
+        match v {
+            Value::Number(n, Unit::Db) => Ok(db_to_linear(*n)),
+            Value::Number(n, Unit::Percent) => Ok(*n * 0.01),
+            Value::Number(n, _) => Ok(*n),
+            _ => Err(format!(
+                "Line {}, col {}: expected numeric gain or dB value",
+                span.line, span.col
+            )),
+        }
+    }
+
+    fn to_num(&self, v: &Value, span: Span) -> Result<(f64, Unit), String> {
+        match v {
+            Value::Number(n, u) => Ok((*n, *u)),
+            _ => Err(format!(
+                "Line {}, col {}: expected numeric value",
+                span.line, span.col
+            )),
+        }
+    }
+
+    fn to_audio(&self, v: Value, span: Span) -> Result<AudioBuffer, String> {
+        match v {
+            Value::Audio(b) => Ok(b),
+            _ => Err(format!(
+                "Line {}, col {}: expected an audio signal",
+                span.line, span.col
+            )),
+        }
+    }
+}
+
+struct EvalArgs {
+    positional: Vec<(Value, Span)>,
+    named: HashMap<String, (Value, Span)>,
+}
+
+impl EvalArgs {
+    fn get(&self, pos: usize, names: &[&str]) -> Option<&(Value, Span)> {
+        for name in names {
+            if let Some(v) = self.named.get(*name) {
+                return Some(v);
+            }
+        }
+        self.positional.get(pos)
+    }
+}
+
+pub fn eval_program(program: &Program, opts: &RenderOptions) -> Result<AudioBuffer, String> {
+    let mut sample_rate = DEFAULT_SAMPLE_RATE;
+    let mut bpm = 120.0f64;
+    let mut duration_sec = 1.5f64;
+    let mut seed = 1337u64;
+
+    // First pass for bpm/rate/seed so duration in beats uses the declared bpm
+    for dir in &program.directives {
+        match *dir {
+            Directive::Bpm(b, _) => bpm = b.clamp(20.0, 400.0),
+            Directive::SampleRate(sr, _) => sample_rate = sr.clamp(8_000, 192_000),
+            Directive::Seed(s, _) => seed = s,
+            Directive::Duration(_, _, _) => {}
+        }
+    }
+    for dir in &program.directives {
+        if let Directive::Duration(val, unit, _) = *dir {
+            duration_sec = match unit {
+                Unit::Ms => val * 0.001,
+                Unit::Beats => val * (60.0 / bpm),
+                _ => val,
+            }
+            .clamp(0.01, 60.0);
+        }
+    }
+
+    if let Some(sr) = opts.sample_rate_override {
+        sample_rate = sr.clamp(8_000, 192_000);
+    }
+    if let Some(s) = opts.seed_override {
+        seed = s;
+    }
+
+    let mut ctx = EvalContext {
+        sample_rate,
+        bpm,
+        duration_sec,
+        rng: Rng::new(seed),
+        vars: HashMap::new(),
+    };
+
+    let mut last_audio: Option<AudioBuffer> = None;
+
+    for stmt in &program.statements {
+        match stmt {
+            Stmt::Let { name, value, .. } => {
+                let val = eval_expr(&mut ctx, value)?;
+                ctx.vars.insert(name.clone(), val);
+            }
+            Stmt::Expr(expr) => {
+                let val = eval_expr(&mut ctx, expr)?;
+                match val {
+                    Value::Audio(b) => last_audio = Some(b),
+                    _ => {
+                        return Err(format!(
+                            "Line {}, col {}: final expression must produce an audio signal",
+                            expr.span().line,
+                            expr.span().col
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    last_audio.ok_or_else(|| {
+        "Program produced no audio output (add an audio expression at the end of the script)"
+            .to_string()
+    })
+}
+
+fn eval_args(ctx: &mut EvalContext, args: &[Arg]) -> Result<EvalArgs, String> {
+    let mut positional = Vec::new();
+    let mut named = HashMap::new();
+    for arg in args {
+        let val = eval_expr(ctx, &arg.value)?;
+        if let Some(ref k) = arg.name {
+            named.insert(k.to_ascii_lowercase(), (val, arg.span));
+        } else {
+            positional.push((val, arg.span));
+        }
+    }
+    Ok(EvalArgs { positional, named })
+}
+
+fn eval_expr(ctx: &mut EvalContext, expr: &Expr) -> Result<Value, String> {
+    match expr {
+        Expr::Number { value, unit, .. } => Ok(Value::Number(*value, *unit)),
+        Expr::String { value, .. } => Ok(Value::String(value.clone())),
+        Expr::Bool { value, .. } => Ok(Value::Bool(*value)),
+        Expr::Ident { name, span } => {
+            if let Some(v) = ctx.vars.get(name) {
+                return Ok(v.clone());
+            }
+            // Bare musical note identifier like C4, F#5, Bb2
+            if let Some(hz) = parse_note_hz(name) {
+                return Ok(Value::Number(hz, Unit::Hz));
+            }
+            // Common bare keyword identifiers used as enum values (white, pink, brown, exp, lin, etc.)
+            match name.as_str() {
+                "white" | "pink" | "brown" | "exp" | "lin" | "sine" | "saw" | "square" | "tri"
+                | "pluck" | "fm" | "bell" | "peak" | "lufs" => Ok(Value::String(name.clone())),
+                _ => Err(format!(
+                    "Line {}, col {}: undefined identifier '{}'",
+                    span.line, span.col, name
+                )),
+            }
+        }
+        Expr::UnaryNeg { expr, span } => {
+            let val = eval_expr(ctx, expr)?;
+            match val {
+                Value::Number(n, u) => Ok(Value::Number(-n, u)),
+                Value::Audio(mut b) => {
+                    b.scale(-1.0);
+                    Ok(Value::Audio(b))
+                }
+                _ => Err(format!(
+                    "Line {}, col {}: cannot negate this value",
+                    span.line, span.col
+                )),
+            }
+        }
+        Expr::Binary {
+            op,
+            left,
+            right,
+            span,
+        } => {
+            let lv = eval_expr(ctx, left)?;
+            let rv = eval_expr(ctx, right)?;
+            eval_binary(ctx, *op, lv, rv, *span)
+        }
+        Expr::Call { name, args, span } => {
+            let ea = eval_args(ctx, args)?;
+            eval_call(ctx, name, &ea, *span)
+        }
+        Expr::Pipe {
+            input,
+            stage_name,
+            args,
+            span,
+        } => {
+            let inp = eval_expr(ctx, input)?;
+            let buf = ctx.to_audio(inp, *span)?;
+            let ea = eval_args(ctx, args)?;
+            let out = eval_stage(ctx, buf, stage_name, &ea, *span)?;
+            Ok(Value::Audio(out))
+        }
+    }
+}
+
+fn eval_binary(
+    ctx: &EvalContext,
+    op: BinOp,
+    lv: Value,
+    rv: Value,
+    span: Span,
+) -> Result<Value, String> {
+    match (op, lv, rv) {
+        (BinOp::Add, Value::Audio(mut a), Value::Audio(b)) => {
+            a.add_in_place(&b);
+            Ok(Value::Audio(a))
+        }
+        (BinOp::Sub, Value::Audio(mut a), Value::Audio(b)) => {
+            a.sub_in_place(&b);
+            Ok(Value::Audio(a))
+        }
+        (BinOp::Mul, Value::Audio(mut a), Value::Number(n, u)) => {
+            let g = ctx.to_gain_linear(&Value::Number(n, u), span)? as f32;
+            a.scale(g);
+            Ok(Value::Audio(a))
+        }
+        (BinOp::Mul, Value::Number(n, u), Value::Audio(mut a)) => {
+            let g = ctx.to_gain_linear(&Value::Number(n, u), span)? as f32;
+            a.scale(g);
+            Ok(Value::Audio(a))
+        }
+        (BinOp::Mul, Value::Audio(a), Value::Audio(b)) => Ok(Value::Audio(a.ring_mod(&b))),
+        (BinOp::Div, Value::Audio(mut a), Value::Number(n, _)) => {
+            if n.abs() < 1e-12 {
+                return Err(format!("Line {}, col {}: division by zero", span.line, span.col));
+            }
+            a.scale((1.0 / n) as f32);
+            Ok(Value::Audio(a))
+        }
+        (BinOp::Add, Value::Number(a, u1), Value::Number(b, u2)) => {
+            Ok(Value::Number(a + b, if u1 != Unit::None { u1 } else { u2 }))
+        }
+        (BinOp::Sub, Value::Number(a, u1), Value::Number(b, u2)) => {
+            Ok(Value::Number(a - b, if u1 != Unit::None { u1 } else { u2 }))
+        }
+        (BinOp::Mul, Value::Number(a, u1), Value::Number(b, u2)) => {
+            Ok(Value::Number(a * b, if u1 != Unit::None { u1 } else { u2 }))
+        }
+        (BinOp::Div, Value::Number(a, u1), Value::Number(b, _)) => {
+            if b.abs() < 1e-12 {
+                return Err(format!("Line {}, col {}: division by zero", span.line, span.col));
+            }
+            Ok(Value::Number(a / b, u1))
+        }
+        _ => Err(format!(
+            "Line {}, col {}: incompatible operands for {:?}",
+            span.line, span.col, op
+        )),
+    }
+}
+
+fn resolve_frames(ctx: &EvalContext, ea: &EvalArgs) -> Result<usize, String> {
+    if let Some((v, sp)) = ea.named.get("dur").or_else(|| ea.named.get("duration")) {
+        let (n, u) = ctx.to_num(v, *sp)?;
+        let secs = ctx.to_seconds(n, u).clamp(0.005, 60.0);
+        return Ok(((secs * ctx.sample_rate as f64).round() as usize).max(1));
+    }
+    Ok(ctx.default_frames())
+}
+
+fn eval_call(ctx: &mut EvalContext, name: &str, ea: &EvalArgs, span: Span) -> Result<Value, String> {
+    let sr = ctx.sample_rate;
+    let frames = resolve_frames(ctx, ea)?;
+
+    match name {
+        "sine" => {
+            let freq = match ea.get(0, &["freq", "note", "f"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 440.0,
+            };
+            let phase = match ea.get(1, &["phase"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.0,
+            };
+            Ok(Value::Audio(generators::sine(sr, frames, freq, phase)))
+        }
+        "saw" => {
+            let freq = match ea.get(0, &["freq", "note", "f"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 220.0,
+            };
+            Ok(Value::Audio(generators::saw(sr, frames, freq)))
+        }
+        "square" | "pulse" => {
+            let freq = match ea.get(0, &["freq", "note", "f"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 220.0,
+            };
+            let pw = match ea.get(1, &["pw", "width", "duty"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.5,
+            };
+            Ok(Value::Audio(generators::pulse(sr, frames, freq, pw)))
+        }
+        "tri" | "triangle" => {
+            let freq = match ea.get(0, &["freq", "note", "f"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 220.0,
+            };
+            Ok(Value::Audio(generators::triangle(sr, frames, freq)))
+        }
+        "noise" => {
+            let color = match ea.get(0, &["color", "type"]) {
+                Some((Value::String(s), _)) => match s.to_ascii_lowercase().as_str() {
+                    "pink" => NoiseColor::Pink,
+                    "brown" | "red" => NoiseColor::Brown,
+                    _ => NoiseColor::White,
+                },
+                _ => NoiseColor::White,
+            };
+            Ok(Value::Audio(generators::noise(sr, frames, color, &mut ctx.rng)))
+        }
+        "fm" => {
+            let carrier = match ea.get(0, &["carrier", "freq", "note"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 440.0,
+            };
+            let ratio = match ea.get(1, &["ratio", "mod"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 2.0,
+            };
+            let index = match ea.get(2, &["index", "depth"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 3.0,
+            };
+            let mod_decay = match ea.get(3, &["mod_decay", "decay"]) {
+                Some((v, sp)) => {
+                    let (n, u) = ctx.to_num(v, *sp)?;
+                    ctx.to_seconds(n, u)
+                }
+                None => 0.35,
+            };
+            Ok(Value::Audio(generators::fm(
+                sr, frames, carrier, ratio, index, mod_decay,
+            )))
+        }
+        "pluck" => {
+            let freq = match ea.get(0, &["freq", "note", "f"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 330.0,
+            };
+            let decay = match ea.get(1, &["decay", "damping"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.993,
+            };
+            let bright = match ea.get(2, &["brightness", "bright", "tone"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.72,
+            };
+            Ok(Value::Audio(generators::pluck(
+                sr,
+                frames,
+                freq,
+                decay,
+                bright,
+                &mut ctx.rng,
+            )))
+        }
+        "chirp" | "sweep" => {
+            let start = match ea.get(0, &["start", "from"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 1200.0,
+            };
+            let end = match ea.get(1, &["end", "to"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 140.0,
+            };
+            let exp = match ea.get(2, &["curve"]) {
+                Some((Value::String(s), _)) => s.to_ascii_lowercase() != "lin",
+                _ => true,
+            };
+            Ok(Value::Audio(generators::chirp(sr, frames, start, end, exp)))
+        }
+        "kick" => {
+            let start = match ea.get(0, &["freq", "start"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 155.0,
+            };
+            let end = match ea.get(1, &["end", "sub"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 44.0,
+            };
+            let decay = match ea.get(2, &["decay"]) {
+                Some((v, sp)) => {
+                    let (n, u) = ctx.to_num(v, *sp)?;
+                    ctx.to_seconds(n, u)
+                }
+                None => 0.18,
+            };
+            let punch = match ea.get(3, &["punch", "drive"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.7,
+            };
+            Ok(Value::Audio(generators::kick(
+                sr, frames, start, end, decay, punch,
+            )))
+        }
+        "snare" => {
+            let tone = match ea.get(0, &["tone", "freq"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 195.0,
+            };
+            let snappy = match ea.get(1, &["snappy", "snap"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.75,
+            };
+            let decay = match ea.get(2, &["decay"]) {
+                Some((v, sp)) => {
+                    let (n, u) = ctx.to_num(v, *sp)?;
+                    ctx.to_seconds(n, u)
+                }
+                None => 0.16,
+            };
+            Ok(Value::Audio(generators::snare(
+                sr,
+                frames,
+                tone,
+                snappy,
+                decay,
+                &mut ctx.rng,
+            )))
+        }
+        "hat" | "hihat" => {
+            let decay = match ea.get(0, &["decay"]) {
+                Some((v, sp)) => {
+                    let (n, u) = ctx.to_num(v, *sp)?;
+                    ctx.to_seconds(n, u)
+                }
+                None => 0.055,
+            };
+            let metallic = match ea.get(1, &["metallic", "metal"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.8,
+            };
+            Ok(Value::Audio(generators::hat(
+                sr,
+                frames,
+                decay,
+                metallic,
+                &mut ctx.rng,
+            )))
+        }
+        "bell" => {
+            let freq = match ea.get(0, &["freq", "note"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 880.0,
+            };
+            let decay = match ea.get(1, &["decay"]) {
+                Some((v, sp)) => {
+                    let (n, u) = ctx.to_num(v, *sp)?;
+                    ctx.to_seconds(n, u)
+                }
+                None => 0.45,
+            };
+            Ok(Value::Audio(generators::bell(sr, frames, freq, decay)))
+        }
+        "pad" | "chord" => {
+            let chord = match ea.get(0, &["chord", "notes", "note"]) {
+                Some((Value::String(s), _)) => s.clone(),
+                _ => "Cmaj7".to_string(),
+            };
+            let detune = match ea.get(1, &["detune"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 12.0,
+            };
+            let voices = match ea.get(2, &["voices"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0.round() as usize,
+                None => 4,
+            };
+            Ok(Value::Audio(generators::pad(
+                sr,
+                frames,
+                &chord,
+                detune,
+                voices,
+                &mut ctx.rng,
+            )?))
+        }
+        "silence" => Ok(Value::Audio(AudioBuffer::silence(sr, frames))),
+        "mix" => {
+            if ea.positional.is_empty() {
+                return Err(format!(
+                    "Line {}, col {}: mix() expects at least one audio argument",
+                    span.line, span.col
+                ));
+            }
+            let mut acc = AudioBuffer::silence(sr, 0);
+            for (v, sp) in &ea.positional {
+                let b = ctx.to_audio(v.clone(), *sp)?;
+                acc.add_in_place(&b);
+            }
+            Ok(Value::Audio(acc))
+        }
+        "at" => {
+            let (off_v, off_sp) = ea.get(0, &["time", "offset", "at"]).ok_or_else(|| {
+                format!(
+                    "Line {}, col {}: at(offset, signal) requires an offset",
+                    span.line, span.col
+                )
+            })?;
+            let (n, u) = ctx.to_num(off_v, *off_sp)?;
+            let offset_sec = ctx.to_seconds(n, u).max(0.0);
+            let offset_frames = (offset_sec * sr as f64).round() as usize;
+            let (sig_v, sig_sp) = ea.get(1, &["signal", "sound"]).ok_or_else(|| {
+                format!(
+                    "Line {}, col {}: at(offset, signal) requires an audio signal",
+                    span.line, span.col
+                )
+            })?;
+            let sig = ctx.to_audio(sig_v.clone(), *sig_sp)?;
+            let mut out = AudioBuffer::silence(sr, offset_frames + sig.len());
+            out.mix_at(&sig, offset_frames, 1.0);
+            Ok(Value::Audio(out))
+        }
+        "repeat" => {
+            let count = match ea.get(0, &["count", "times"]) {
+                Some((v, sp)) => (ctx.to_num(v, *sp)?.0.round() as usize).clamp(1, 128),
+                None => 4,
+            };
+            let interval_sec = match ea.get(1, &["interval", "step", "every"]) {
+                Some((v, sp)) => {
+                    let (n, u) = ctx.to_num(v, *sp)?;
+                    ctx.to_seconds(n, u).max(0.005)
+                }
+                None => 60.0 / ctx.bpm,
+            };
+            let (sig_v, sig_sp) = ea.get(2, &["signal", "sound"]).ok_or_else(|| {
+                format!(
+                    "Line {}, col {}: repeat(count, interval, signal) requires a signal",
+                    span.line, span.col
+                )
+            })?;
+            let sig = ctx.to_audio(sig_v.clone(), *sig_sp)?;
+            let step_frames = (interval_sec * sr as f64).round() as usize;
+            let total = (count.saturating_sub(1)) * step_frames + sig.len();
+            let mut out = AudioBuffer::silence(sr, total);
+            for k in 0..count {
+                out.mix_at(&sig, k * step_frames, 1.0);
+            }
+            Ok(Value::Audio(out))
+        }
+        "stereo" => {
+            let (lv, lsp) = ea.get(0, &["left", "l"]).ok_or_else(|| {
+                format!("Line {}, col {}: stereo(left, right) requires left signal", span.line, span.col)
+            })?;
+            let (rv, rsp) = ea.get(1, &["right", "r"]).ok_or_else(|| {
+                format!("Line {}, col {}: stereo(left, right) requires right signal", span.line, span.col)
+            })?;
+            let lb = ctx.to_audio(lv.clone(), *lsp)?;
+            let rb = ctx.to_audio(rv.clone(), *rsp)?;
+            let n = lb.len().max(rb.len());
+            let mut left = vec![0.0f32; n];
+            let mut right = vec![0.0f32; n];
+            for i in 0..n {
+                left[i] = lb.left.get(i).copied().unwrap_or(0.0);
+                right[i] = rb.right.get(i).copied().unwrap_or(0.0);
+            }
+            Ok(Value::Audio(AudioBuffer {
+                sample_rate: sr,
+                left,
+                right,
+            }))
+        }
+        "seq" => eval_seq(ctx, ea, span),
+        "pattern" => eval_pattern(ctx, ea, span),
+        _ => Err(format!(
+            "Line {}, col {}: unknown generator or function '{}'. Try sine, saw, square, tri, noise, fm, pluck, chirp, kick, snare, hat, bell, pad, seq, pattern, mix, at, repeat, stereo.",
+            span.line, span.col, name
+        )),
+    }
+}
+
+/// Melodic/chord step sequencer: `seq("C4 E4 G4 B4 . G4 E4 C4", step=0.25b, synth="pluck")`
+fn eval_seq(ctx: &mut EvalContext, ea: &EvalArgs, span: Span) -> Result<Value, String> {
+    let notes_str = match ea.get(0, &["notes", "melody"]) {
+        Some((Value::String(s), _)) => s.clone(),
+        _ => {
+            return Err(format!(
+                "Line {}, col {}: seq() requires a notes string like \"C4 E4 G4 B4\"",
+                span.line, span.col
+            ));
+        }
+    };
+    let step_sec = match ea.get(1, &["step", "rate"]) {
+        Some((v, sp)) => {
+            let (n, u) = ctx.to_num(v, *sp)?;
+            // If bare number, interpret as fraction of a beat (e.g. 0.5 or 1/4 -> beats)
+            match u {
+                Unit::None => n * (60.0 / ctx.bpm),
+                _ => ctx.to_seconds(n, u),
+            }
+            .max(0.02)
+        }
+        None => (60.0 / ctx.bpm) * 0.5, // eighth note default
+    };
+    let synth = match ea.get(2, &["synth", "voice", "timbre"]) {
+        Some((Value::String(s), _)) => s.to_ascii_lowercase(),
+        _ => "pluck".to_string(),
+    };
+    let gate = match ea.get(3, &["gate", "length"]) {
+        Some((v, sp)) => ctx.to_num(v, *sp)?.0.clamp(0.1, 4.0),
+        None => 1.2,
+    };
+
+    let tokens: Vec<&str> = notes_str.split_whitespace().collect();
+    if tokens.is_empty() {
+        return Ok(Value::Audio(AudioBuffer::silence(ctx.sample_rate, 1)));
+    }
+    let sr = ctx.sample_rate;
+    let step_frames = (step_sec * sr as f64).round() as usize;
+    let note_frames = ((step_sec * gate * sr as f64).round() as usize).max(64);
+    let total_frames = tokens.len() * step_frames + note_frames;
+    let mut out = AudioBuffer::silence(sr, total_frames);
+
+    for (idx, tok) in tokens.iter().enumerate() {
+        if *tok == "." || *tok == "-" || *tok == "_" {
+            continue;
+        }
+        let freqs = parse_chord_hz(tok, 4).ok_or_else(|| {
+            format!(
+                "Line {}, col {}: invalid note/chord '{}' in seq()",
+                span.line, span.col, tok
+            )
+        })?;
+        let gain = 0.7 / (freqs.len() as f64).sqrt();
+        for f in freqs {
+            let mut voice = match synth.as_str() {
+                "sine" => {
+                    let mut b = generators::sine(sr, note_frames, f, 0.0);
+                    effects::envelope(&mut b, 0.006, step_sec * 0.7, 0.15, 0.06);
+                    b
+                }
+                "saw" => {
+                    let mut b = generators::saw(sr, note_frames, f);
+                    effects::svf_filter(&mut b, FilterMode::LowPass, (f * 5.0).min(6000.0), 1.4);
+                    effects::envelope(&mut b, 0.008, step_sec * 0.65, 0.2, 0.08);
+                    b
+                }
+                "square" | "chip" => {
+                    let mut b = generators::pulse(sr, note_frames, f, 0.25);
+                    effects::envelope(&mut b, 0.002, step_sec * 0.5, 0.25, 0.04);
+                    b
+                }
+                "fm" => {
+                    let mut b = generators::fm(sr, note_frames, f, 2.0, 2.8, step_sec * 0.6);
+                    effects::envelope(&mut b, 0.003, step_sec * 0.8, 0.1, 0.08);
+                    b
+                }
+                "bell" => generators::bell(sr, note_frames, f, step_sec * 1.1),
+                _ => {
+                    let mut b = generators::pluck(sr, note_frames, f, 0.994, 0.72, &mut ctx.rng);
+                    effects::fade(&mut b, 0.002, 0.025);
+                    b
+                }
+            };
+            voice.scale(gain as f32);
+            out.mix_at(&voice, idx * step_frames, 1.0);
+        }
+    }
+
+    Ok(Value::Audio(out))
+}
+
+/// Step-trigger pattern sequencer: `pattern("x...x..x..x.x...", kick(), step=0.25b)`
+fn eval_pattern(ctx: &EvalContext, ea: &EvalArgs, span: Span) -> Result<Value, String> {
+    let steps = match ea.get(0, &["steps", "pattern", "grid"]) {
+        Some((Value::String(s), _)) => s.clone(),
+        _ => {
+            return Err(format!(
+                "Line {}, col {}: pattern() requires a step string like \"x...x...\"",
+                span.line, span.col
+            ));
+        }
+    };
+    let (sig_v, sig_sp) = ea.get(1, &["sound", "signal"]).ok_or_else(|| {
+        format!(
+            "Line {}, col {}: pattern(steps, sound) requires an audio sound",
+            span.line, span.col
+        )
+    })?;
+    let sound = ctx.to_audio(sig_v.clone(), *sig_sp)?;
+    let step_sec = match ea.get(2, &["step", "rate"]) {
+        Some((v, sp)) => {
+            let (n, u) = ctx.to_num(v, *sp)?;
+            match u {
+                Unit::None => n * (60.0 / ctx.bpm),
+                _ => ctx.to_seconds(n, u),
+            }
+            .max(0.015)
+        }
+        None => (60.0 / ctx.bpm) * 0.25, // 16th note default
+    };
+
+    let chars: Vec<char> = steps.chars().filter(|c| !c.is_whitespace() && *c != '|').collect();
+    let sr = ctx.sample_rate;
+    let step_frames = (step_sec * sr as f64).round() as usize;
+    let total = chars.len() * step_frames + sound.len();
+    let mut out = AudioBuffer::silence(sr, total);
+
+    for (i, ch) in chars.iter().enumerate() {
+        let vel = match ch {
+            'X' => 1.0f32,
+            'x' => 0.85,
+            'o' => 0.55,
+            'g' => 0.3, // ghost note!
+            _ => continue,
+        };
+        out.mix_at(&sound, i * step_frames, vel);
+    }
+    Ok(Value::Audio(out))
+}
+
+fn eval_stage(
+    ctx: &EvalContext,
+    mut buf: AudioBuffer,
+    name: &str,
+    ea: &EvalArgs,
+    span: Span,
+) -> Result<AudioBuffer, String> {
+    match name {
+        "env" | "adsr" => {
+            let attack = match ea.get(0, &["attack", "a"]) {
+                Some((v, sp)) => {
+                    let (n, u) = ctx.to_num(v, *sp)?;
+                    ctx.to_seconds(n, u)
+                }
+                None => 0.005,
+            };
+            let decay = match ea.get(1, &["decay", "d"]) {
+                Some((v, sp)) => {
+                    let (n, u) = ctx.to_num(v, *sp)?;
+                    ctx.to_seconds(n, u)
+                }
+                None => 0.15,
+            };
+            let sustain = match ea.get(2, &["sustain", "s"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.0,
+            };
+            let release = match ea.get(3, &["release", "r"]) {
+                Some((v, sp)) => {
+                    let (n, u) = ctx.to_num(v, *sp)?;
+                    ctx.to_seconds(n, u)
+                }
+                None => 0.05,
+            };
+            effects::envelope(&mut buf, attack, decay, sustain, release);
+            Ok(buf)
+        }
+        "fade" => {
+            let fi = match ea.get(0, &["in"]) {
+                Some((v, sp)) => {
+                    let (n, u) = ctx.to_num(v, *sp)?;
+                    ctx.to_seconds(n, u)
+                }
+                None => 0.01,
+            };
+            let fo = match ea.get(1, &["out"]) {
+                Some((v, sp)) => {
+                    let (n, u) = ctx.to_num(v, *sp)?;
+                    ctx.to_seconds(n, u)
+                }
+                None => 0.05,
+            };
+            effects::fade(&mut buf, fi, fo);
+            Ok(buf)
+        }
+        "lpf" | "lowpass" => {
+            let cutoff = match ea.get(0, &["cutoff", "freq", "f"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 2000.0,
+            };
+            let q = match ea.get(1, &["q", "res"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.707,
+            };
+            effects::svf_filter(&mut buf, FilterMode::LowPass, cutoff, q);
+            Ok(buf)
+        }
+        "hpf" | "highpass" => {
+            let cutoff = match ea.get(0, &["cutoff", "freq", "f"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 200.0,
+            };
+            let q = match ea.get(1, &["q", "res"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.707,
+            };
+            effects::svf_filter(&mut buf, FilterMode::HighPass, cutoff, q);
+            Ok(buf)
+        }
+        "bpf" | "bandpass" => {
+            let cutoff = match ea.get(0, &["cutoff", "freq", "f"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 1000.0,
+            };
+            let q = match ea.get(1, &["q", "res"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 1.5,
+            };
+            effects::svf_filter(&mut buf, FilterMode::BandPass, cutoff, q);
+            Ok(buf)
+        }
+        "notch" => {
+            let cutoff = match ea.get(0, &["cutoff", "freq", "f"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 1000.0,
+            };
+            let q = match ea.get(1, &["q", "res"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 2.0,
+            };
+            effects::svf_filter(&mut buf, FilterMode::Notch, cutoff, q);
+            Ok(buf)
+        }
+        "ladder" | "moog" => {
+            let cutoff = match ea.get(0, &["cutoff", "freq", "f"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 1200.0,
+            };
+            let res = match ea.get(1, &["res", "resonance", "q"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.45,
+            };
+            effects::ladder_filter(&mut buf, cutoff, res);
+            Ok(buf)
+        }
+        "drive" | "saturate" => {
+            let amt = match ea.get(0, &["amount", "drive"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 2.0,
+            };
+            effects::drive(&mut buf, amt);
+            Ok(buf)
+        }
+        "bitcrush" | "crush" => {
+            let bits = match ea.get(0, &["bits"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 8.0,
+            };
+            let rate = match ea.get(1, &["rate", "freq"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 11025.0,
+            };
+            effects::bitcrush(&mut buf, bits, rate);
+            Ok(buf)
+        }
+        "gain" | "amp" => {
+            let g = match ea.get(0, &["gain", "db", "level"]) {
+                Some((v, sp)) => ctx.to_gain_linear(v, *sp)?,
+                None => 1.0,
+            };
+            buf.scale(g as f32);
+            Ok(buf)
+        }
+        "pan" => {
+            let pos = match ea.get(0, &["pos", "pan"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.0,
+            };
+            effects::pan(&mut buf, pos);
+            Ok(buf)
+        }
+        "width" => {
+            let amt = match ea.get(0, &["amount", "width"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 1.3,
+            };
+            effects::width(&mut buf, amt);
+            Ok(buf)
+        }
+        "chorus" => {
+            let rate = match ea.get(0, &["rate"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 1.2,
+            };
+            let depth = match ea.get(1, &["depth"]) {
+                Some((v, sp)) => {
+                    let (n, u) = ctx.to_num(v, *sp)?;
+                    match u {
+                        Unit::Sec => n * 1000.0,
+                        _ => n,
+                    }
+                }
+                None => 4.5,
+            };
+            let mix = match ea.get(2, &["mix"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.4,
+            };
+            effects::chorus(&mut buf, rate, depth, mix);
+            Ok(buf)
+        }
+        "delay" | "echo" => {
+            let time = match ea.get(0, &["time", "delay"]) {
+                Some((v, sp)) => {
+                    let (n, u) = ctx.to_num(v, *sp)?;
+                    ctx.to_seconds(n, u)
+                }
+                None => 0.22,
+            };
+            let fb = match ea.get(1, &["feedback", "fb"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.35,
+            };
+            let mix = match ea.get(2, &["mix"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.35,
+            };
+            let pingpong = match ea.get(3, &["pingpong", "pp"]) {
+                Some((Value::Bool(b), _)) => *b,
+                _ => true,
+            };
+            effects::delay(&mut buf, time, fb, mix, pingpong);
+            Ok(buf)
+        }
+        "reverb" | "verb" => {
+            let room = match ea.get(0, &["room", "size"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.55,
+            };
+            let damp = match ea.get(1, &["damp", "damping"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.45,
+            };
+            let mix = match ea.get(2, &["mix"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.3,
+            };
+            effects::reverb(&mut buf, room, damp, mix);
+            Ok(buf)
+        }
+        "tremolo" => {
+            let rate = match ea.get(0, &["rate"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 5.0,
+            };
+            let depth = match ea.get(1, &["depth"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.5,
+            };
+            effects::tremolo(&mut buf, rate, depth);
+            Ok(buf)
+        }
+        "reverse" => {
+            effects::reverse(&mut buf);
+            Ok(buf)
+        }
+        "trim" => {
+            let start = match ea.get(0, &["start", "from"]) {
+                Some((v, sp)) => {
+                    let (n, u) = ctx.to_num(v, *sp)?;
+                    ctx.to_seconds(n, u)
+                }
+                None => 0.0,
+            };
+            let end = match ea.get(1, &["end", "to"]) {
+                Some((v, sp)) => {
+                    let (n, u) = ctx.to_num(v, *sp)?;
+                    ctx.to_seconds(n, u)
+                }
+                None => buf.duration_sec(),
+            };
+            effects::trim(&mut buf, start, end);
+            Ok(buf)
+        }
+        "loop" => {
+            let times = match ea.get(0, &["times", "count"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0.round() as usize,
+                None => 2,
+            };
+            effects::repeat_loop(&mut buf, times);
+            Ok(buf)
+        }
+        "normalize" | "norm" => {
+            match ea.get(0, &["target", "lufs", "peak"]) {
+                Some((Value::Number(v, Unit::Lufs), _)) => effects::normalize_lufs(&mut buf, *v),
+                Some((Value::Number(v, Unit::Db), _)) => effects::normalize_peak(&mut buf, *v),
+                Some((Value::Number(v, _), _)) => effects::normalize_lufs(&mut buf, *v),
+                _ => effects::normalize_lufs(&mut buf, -14.0),
+            }
+            Ok(buf)
+        }
+        "limit" | "limiter" => {
+            let ceiling = match ea.get(0, &["ceiling", "threshold", "max"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => -1.0,
+            };
+            effects::limit(&mut buf, ceiling);
+            Ok(buf)
+        }
+        _ => Err(format!(
+            "Line {}, col {}: unknown processor '|>' stage '{}'. Try env, fade, lpf, hpf, bpf, notch, ladder, drive, bitcrush, gain, pan, width, chorus, delay, reverb, tremolo, reverse, trim, loop, normalize, limit.",
+            span.line, span.col, name
+        )),
+    }
+}

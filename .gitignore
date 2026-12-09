@@ -1,0 +1,7 @@
+/target
+*.wav
+*.png
+!docs/*.png
+.DS_Store
+Thumbs.db
+.env

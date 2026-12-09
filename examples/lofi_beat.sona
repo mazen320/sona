@@ -1,0 +1,29 @@
+# Full Lo-Fi Hip-Hop 2-Bar Loop (Drums + Warm Chords + Melodic Pluck)
+bpm 86
+duration 0.4s
+seed 1994
+
+let k = kick(freq=140Hz, end=44Hz, decay=210ms, punch=0.75, dur=280ms)
+let s = snare(tone=185Hz, snappy=0.7, decay=145ms, dur=220ms) |> lpf(5200Hz) |> gain(-3dB)
+let h = hat(decay=42ms, metallic=0.65, dur=100ms) |> lpf(8500Hz) |> gain(-11dB)
+
+let drums = mix(
+  pattern("X.....x.X..x....", k, step=0.25b),
+  pattern("....X.......X..g", s, step=0.25b),
+  pattern("xoxoxoxoxoxoxoxo", h, step=0.25b)
+) |> loop(2)
+
+let chords = mix(
+  pad("Am9", detune=10, voices=4, dur=2.85s) |> env(attack=35ms, decay=1.8s, sustain=0.35, release=350ms),
+  at(2.79s, pad("Dm9", detune=10, voices=4, dur=2.85s) |> env(attack=35ms, decay=1.8s, sustain=0.35, release=350ms))
+) |> ladder(cutoff=1450Hz, res=0.25) |> gain(-6dB)
+
+let melody = seq("E5 . G5 A5 . E5 D5 C5 . . A4 C5 E5 . D5 .", step=0.5b, synth=pluck, gate=1.8)
+  |> delay(time=348ms, feedback=0.32, mix=0.25, pingpong=true)
+  |> gain(-8dB)
+
+mix(drums, chords, melody)
+  |> drive(0.9)
+  |> reverb(room=0.45, damp=0.55, mix=0.22)
+  |> normalize(-14LUFS)
+  |> limit(-1dB)
