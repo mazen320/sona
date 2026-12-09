@@ -593,3 +593,160 @@ pub fn modal(
         right: right.into_iter().map(|v| (v * scale) as f32).collect(),
     }
 }
+
+/// Time-varying additive SMS partial bank synthesizer.
+/// `spec` format: `"freqHz:a0,a1,a2,...; freqHz:a0,a1,...;"` where amplitudes are 0..100.
+/// Supports independent real-time pitch scaling (`pitch`), spectral brightness tilt (`bright`),
+/// and stereo micro-spread (`width`) without time-stretch artifacts.
+pub fn partials(
+    sample_rate: u32,
+    frames: usize,
+    spec: &str,
+    pitch: f64,
+    bright: f64,
+    width: f64,
+    rng: &mut Rng,
+) -> AudioBuffer {
+    let mut left = vec![0.0f64; frames];
+    let mut right = vec![0.0f64; frames];
+    if frames == 0 {
+        return AudioBuffer::silence(sample_rate, 0);
+    }
+
+    let sr = sample_rate as f64;
+    let nyquist = sr * 0.48;
+    let pitch = pitch.clamp(0.125, 8.0);
+    let bright = bright.clamp(0.15, 3.0);
+    let width = width.clamp(0.0, 1.0);
+
+    // Parse partial tracks: "freq:a0,a1,a2,..."
+    let mut tracks: Vec<(f64, Vec<f64>)> = Vec::new();
+    for entry in spec.split(';') {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let Some((f_str, amps_str)) = entry.split_once(':') else {
+            continue;
+        };
+        let Ok(base_hz) = f_str.trim().parse::<f64>() else {
+            continue;
+        };
+        let hz = base_hz * pitch;
+        if hz < 20.0 || hz >= nyquist {
+            continue;
+        }
+        let amps: Vec<f64> = amps_str
+            .split(',')
+            .filter_map(|s| s.trim().parse::<f64>().ok())
+            .map(|v| (v.clamp(0.0, 100.0)) * 0.01)
+            .collect();
+        if !amps.is_empty() {
+            tracks.push((hz, amps));
+        }
+    }
+
+    if tracks.is_empty() {
+        return AudioBuffer::silence(sample_rate, frames);
+    }
+
+    let denom_frames = (frames.saturating_sub(1)).max(1) as f64;
+    for (idx, (hz, amps)) in tracks.iter().enumerate() {
+        // Spectral brightness tilt around 900 Hz pivot
+        let tilt = (hz / 900.0).powf((bright - 1.0) * 0.65).clamp(0.08, 4.5);
+        // Subtle stereo spread for upper partials so the resynthesis feels spacious
+        let pan = if idx < 2 {
+            0.0
+        } else if idx % 2 == 0 {
+            0.35 * width
+        } else {
+            -0.35 * width
+        };
+        let angle = (pan + 1.0) * std::f64::consts::FRAC_PI_4;
+        let gl = angle.cos() * tilt;
+        let gr = angle.sin() * tilt;
+
+        let inc = TAU * hz / sr;
+        let mut phase = (rng.next_bipolar() * 0.5 + 0.5) * TAU;
+        let last_a = amps.len() - 1;
+
+        for i in 0..frames {
+            let env = if last_a == 0 {
+                amps[0]
+            } else {
+                let pos = (i as f64 / denom_frames) * last_a as f64;
+                let k0 = (pos as usize).min(last_a);
+                let k1 = (k0 + 1).min(last_a);
+                let frac = pos - k0 as f64;
+                amps[k0] * (1.0 - frac) + amps[k1] * frac
+            };
+            if env > 1e-4 {
+                let s = phase.sin() * env;
+                left[i] += s * gl;
+                right[i] += s * gr;
+            }
+            phase += inc;
+            if phase >= TAU {
+                phase -= TAU;
+            }
+        }
+    }
+
+    // Gentle 3ms head/tail de-click fade + headroom normalization
+    let fade_n = ((sr * 0.003) as usize).min(frames / 4);
+    for i in 0..fade_n {
+        let g = i as f64 / fade_n.max(1) as f64;
+        left[i] *= g;
+        right[i] *= g;
+        let tail = frames - 1 - i;
+        left[tail] *= g;
+        right[tail] *= g;
+    }
+
+    let peak = left
+        .iter()
+        .chain(right.iter())
+        .fold(0.0f64, |acc, &v| acc.max(v.abs()));
+    let scale = if peak > 1e-6 { 0.85 / peak } else { 1.0 };
+
+    AudioBuffer {
+        sample_rate,
+        left: left.into_iter().map(|v| (v * scale) as f32).collect(),
+        right: right.into_iter().map(|v| (v * scale) as f32).collect(),
+    }
+}
+
+/// Time-varying shaped pink-noise residual texture (for SMS transient/breath/percussion layers).
+/// `env_spec` is comma-separated 0..100 amplitudes across the buffer duration.
+pub fn residual(
+    sample_rate: u32,
+    frames: usize,
+    env_spec: &str,
+    rng: &mut Rng,
+) -> AudioBuffer {
+    let mut buf = noise(sample_rate, frames, NoiseColor::Pink, rng);
+    let amps: Vec<f64> = env_spec
+        .split(',')
+        .filter_map(|s| s.trim().parse::<f64>().ok())
+        .map(|v| (v.clamp(0.0, 100.0)) * 0.01)
+        .collect();
+    if amps.is_empty() || frames == 0 {
+        return buf;
+    }
+    let last_a = amps.len() - 1;
+    let denom = (frames.saturating_sub(1)).max(1) as f64;
+    for i in 0..frames {
+        let env = if last_a == 0 {
+            amps[0]
+        } else {
+            let pos = (i as f64 / denom) * last_a as f64;
+            let k0 = (pos as usize).min(last_a);
+            let k1 = (k0 + 1).min(last_a);
+            let frac = pos - k0 as f64;
+            amps[k0] * (1.0 - frac) + amps[k1] * frac
+        };
+        buf.left[i] *= env as f32;
+        buf.right[i] *= env as f32;
+    }
+    buf
+}

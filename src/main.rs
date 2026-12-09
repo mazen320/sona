@@ -14,7 +14,7 @@ use sona::mcp;
 use sona::pack::{self, PackOptions};
 use sona::png;
 use sona::presets::{PRESETS, find_preset};
-use sona::reverse::{self, ReverseOptions};
+use sona::reverse::{self, ReverseMode, ReverseOptions};
 use sona::studio_server;
 use sona::wav::{self, WavFormat};
 
@@ -479,6 +479,7 @@ fn cmd_reverse(args: &[String]) -> Result<(), String> {
     let mut out_sona: Option<String> = None;
     let mut out_wav: Option<String> = None;
     let mut out_png: Option<String> = None;
+    let mut mode = ReverseMode::HiFi;
     let mut max_iters = 48usize;
     let mut json_out = false;
 
@@ -488,6 +489,11 @@ fn cmd_reverse(args: &[String]) -> Result<(), String> {
             "-o" | "--out" => {
                 i += 1;
                 out_sona = Some(args.get(i).ok_or("Missing argument for -o")?.clone());
+            }
+            "--mode" | "-m" => {
+                i += 1;
+                let m = args.get(i).ok_or("Missing argument for --mode (hifi|synth)")?;
+                mode = ReverseMode::parse(m)?;
             }
             "--wav" => {
                 i += 1;
@@ -526,7 +532,7 @@ fn cmd_reverse(args: &[String]) -> Result<(), String> {
         .to_string();
 
     let t0 = Instant::now();
-    let res = reverse::reverse_audio(&reference, &ReverseOptions { max_iters, label })?;
+    let res = reverse::reverse_audio(&reference, &ReverseOptions { mode, max_iters, label })?;
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     if let Some(ref p) = out_sona {
@@ -819,7 +825,7 @@ fn print_help() {
 
 USAGE:
   sona render <file.sona | -e "code" | --preset NAME> [-o out.wav] [--png proof.png] [--var k=v] [--rate 48000] [--seed N] [--json]
-  sona reverse <input.wav> [-o out.sona] [--wav rec.wav] [--png diff.png] [--iters 48] [--json]
+  sona reverse <input.wav> [--mode hifi|synth] [-o out.sona] [--wav rec.wav] [--png diff.png] [--iters 48] [--json]
   sona mutate <patch.sona> [--count 6] [-o out_dir] [--png]
   sona inspect <file.wav> [--png proof.png] [--json]
   sona compare <reference.wav> <candidate.wav> [--png diff.png] [--json]

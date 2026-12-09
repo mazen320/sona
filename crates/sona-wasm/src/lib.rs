@@ -16,7 +16,7 @@ use sona::dsl::{self, RenderOptions};
 use sona::json::{self, Json, base64_encode};
 use sona::png;
 use sona::presets::PRESETS;
-use sona::reverse::{self, ReverseOptions};
+use sona::reverse::{self, ReverseMode, ReverseOptions};
 use sona::wav::{self, WavFormat};
 
 #[unsafe(no_mangle)]
@@ -199,8 +199,14 @@ pub extern "C" fn sona_render(req_ptr: *const u8, req_len: usize) -> u64 {
 }
 
 /// Reverse-engineer raw WAV bytes into editable parameterized `.sona` code 100% client-side in WASM.
+/// Defaults to `HiFi` SMS mode; use `sona_reverse_mode(ptr, len, 1)` for compact `Synth` patch mode.
 #[unsafe(no_mangle)]
 pub extern "C" fn sona_reverse(wav_ptr: *const u8, wav_len: usize) -> u64 {
+    sona_reverse_mode(wav_ptr, wav_len, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sona_reverse_mode(wav_ptr: *const u8, wav_len: usize, mode_flag: u32) -> u64 {
     if wav_ptr.is_null() || wav_len < 44 {
         return return_string(
             Json::obj([("error", Json::str("Invalid or empty WAV buffer"))]).to_compact_string(),
@@ -216,9 +222,15 @@ pub extern "C" fn sona_reverse(wav_ptr: *const u8, wav_len: usize) -> u64 {
             );
         }
     };
+    let mode = if mode_flag == 1 {
+        ReverseMode::Synth
+    } else {
+        ReverseMode::HiFi
+    };
     let res = match reverse::reverse_audio(
         &reference,
         &ReverseOptions {
+            mode,
             max_iters: 42,
             label: "dropped.wav".to_string(),
         },

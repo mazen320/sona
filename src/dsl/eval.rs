@@ -594,6 +594,50 @@ fn eval_call(ctx: &mut EvalContext, name: &str, ea: &EvalArgs, span: Span) -> Re
                 &mut ctx.rng,
             )))
         }
+        "partials" | "sms" => {
+            let spec = match ea.get(0, &["spec", "tracks", "data"]) {
+                Some((Value::String(s), _)) => s.clone(),
+                _ => {
+                    return Err(format!(
+                        "Line {}, col {}: partials(spec, pitch=1, bright=1, width=0.3) requires a partial track string",
+                        span.line, span.col
+                    ));
+                }
+            };
+            let pitch = match ea.get(1, &["pitch", "tune"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 1.0,
+            };
+            let bright = match ea.get(2, &["bright", "brightness", "tilt"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 1.0,
+            };
+            let width = match ea.get(3, &["width", "stereo"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.3,
+            };
+            Ok(Value::Audio(generators::partials(
+                sr,
+                frames,
+                &spec,
+                pitch,
+                bright,
+                width,
+                &mut ctx.rng,
+            )))
+        }
+        "residual" => {
+            let env_spec = match ea.get(0, &["env", "spec", "contour"]) {
+                Some((Value::String(s), _)) => s.clone(),
+                _ => "100,40,10,0".to_string(),
+            };
+            Ok(Value::Audio(generators::residual(
+                sr,
+                frames,
+                &env_spec,
+                &mut ctx.rng,
+            )))
+        }
         "ramp" => {
             let start = match ea.get(0, &["start", "from"]) {
                 Some((v, sp)) => ctx.to_hz(v, *sp)?,

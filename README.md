@@ -7,7 +7,7 @@ Write a few lines of Unix-pipe `.sona` audio code and render studio-mastered ste
 
 Ships as a single **539 KB** safe-Rust binary (`#![forbid(unsafe_code)]`) with **CLI**, **MCP server (7 tools)**, **Agent Skill (`SKILL.md`)**, an **embedded interactive Web Studio**, a **283 KB zero-dependency WebAssembly build (`web/sona.wasm`)** with drag-and-drop WAV→Code & auto-generated live synth macro sliders, and a **Zero-Asset Playable Browser Demo (`web/demo.html`)** with 0 KB of audio files.
 
-![sona Reverse Synthesis Proof: Windows tada.wav (285 KB) -> 666 bytes of harmonic-chord .sona code (88.0% 2D STFT match)](docs/reverse_tada_proof.png)
+![sona Reverse Synthesis Proof: Windows tada.wav (285 KB) -> Hi-Fi SMS 40-partial .sona script (95.3% 2D STFT match in 35 ms, 106x smaller)](docs/reverse_tada_proof.png)
 
 ![sona Web Studio](docs/studio_preview.png)
 
@@ -48,8 +48,11 @@ sona presets
 # Render a UI confirmation chime + spectrogram visual proof + QA JSON
 sona render --preset ui-confirm -o confirm.wav --png confirm.png --json
 
-# REVERSE SYNTHESIS (Audio -> Code!): turn ANY .wav into ~400 bytes of editable .sona code + split-screen proof PNG
-sona reverse notify.wav -o notify.sona --png proof.png
+# REVERSE SYNTHESIS (Audio -> Code!):
+#   --mode hifi  (default): 40-partial Spectral Modeling Synthesis (90-97.5% 2D STFT match in ~20-50 ms, pitch/time decoupled!)
+#   --mode synth          : ultra-compact ~400B classic synth patch (bell, modal, chirp, kick, harmonic-chord)
+sona reverse tada.wav --mode hifi -o tada.sona --png proof.png
+sona reverse notify.wav --mode synth -o notify.sona --png proof_synth.png
 
 # MUTATE SOUND DNA: sweep `param` sliders & seeds to generate 8 distinct, QA-verified variations
 sona mutate notify.sona --count 8 -o ./variations/

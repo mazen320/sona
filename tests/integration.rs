@@ -397,9 +397,27 @@ fn test_reverse_audio_synthesizes_high_match_editable_sona_code() {
     ];
     for (label, src) in cases {
         let target = dsl::render_source(src, &RenderOptions::default()).unwrap();
+        // Verify BOTH Hi-Fi SMS mode and compact Synth mode
+        let hifi = sona::reverse::reverse_audio(
+            &target,
+            &sona::reverse::ReverseOptions {
+                mode: sona::reverse::ReverseMode::HiFi,
+                max_iters: 1,
+                label: label.to_string(),
+            },
+        )
+        .expect("hifi reverse succeeded");
+        assert!(
+            hifi.comparison.overall_match_pct >= 88.0,
+            "[{} hifi] match too low: {:.1}%",
+            label,
+            hifi.comparison.overall_match_pct
+        );
+
         let res = sona::reverse::reverse_audio(
             &target,
             &sona::reverse::ReverseOptions {
+                mode: sona::reverse::ReverseMode::Synth,
                 max_iters: 48,
                 label: label.to_string(),
             },

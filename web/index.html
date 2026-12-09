@@ -230,7 +230,13 @@
       <button id="btn-stop">STOP</button>
       <button id="btn-loop">LOOP</button>
       <button id="btn-share" title="Copy URL with this patch embedded">SHARE LINK</button>
-      <button id="btn-reverse" title="Drop or select any .wav to reverse-engineer it into .sona code" style="border-color:rgba(245,182,66,0.55);background:rgba(245,182,66,0.14);color:#ffd57a;">REVERSE WAV</button>
+      <div class="control-group" title="Reverse synthesis mode: HI-FI (40-partial SMS) or SYNTH (compact ~400B patch)">
+        <select id="reverse-mode">
+          <option value="hifi" selected>HI-FI SMS</option>
+          <option value="synth">SYNTH PATCH</option>
+        </select>
+        <button class="icon-btn" id="btn-reverse" style="border-color:rgba(245,182,66,0.55);background:rgba(245,182,66,0.14);color:#ffd57a;">REVERSE WAV</button>
+      </div>
       <input id="wav-file-input" type="file" accept=".wav,audio/wav" class="hidden" />
       <a href="./demo.html" style="font-family:var(--mono);font-size:11px;font-weight:600;text-decoration:none;border-radius:6px;border:1px solid rgba(168,108,255,0.45);background:rgba(168,108,255,0.14);color:#d0adff;padding:7px 10px;">ZERO-ASSET DEMO</a>
       <button id="btn-dl-wav">WAV</button>
@@ -508,7 +514,8 @@ async function handleReverseWav(file) {
   status.className = 'status-ok';
   status.textContent = `Reverse-synthesizing ${file.name} in browser WASM...`;
   const buf = new Uint8Array(await file.arrayBuffer());
-  const res = state.sona.reverse(buf);
+  const mode = el('reverse-mode')?.value || 'hifi';
+  const res = state.sona.reverse(buf, mode);
   if (res.error) {
     status.className = 'status-err';
     status.textContent = `Reverse failed: ${res.error}`;
