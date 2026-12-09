@@ -30,20 +30,18 @@ mix(root, fifth, tick)
     Preset {
         name: "ui-click",
         category: "ui",
-        description: "Tactile mechanical micro-switch UI click",
-        code: r#"# Tactile mechanical UI click
+        description: "Tactile ceramic physical-modeled micro-switch UI click",
+        code: r#"# Tactile physical-modeled ceramic UI click
 duration 0.12s
 seed 7
 
-let body = chirp(900Hz, 180Hz, curve=exp, dur=28ms)
-  |> env(attack=0.5ms, decay=18ms, sustain=0.0)
-let snap = noise(white)
-  |> bpf(4200Hz, q=2.4)
-  |> env(attack=0.5ms, decay=9ms, sustain=0.0)
-  |> gain(-4dB)
+let tap = modal(1150Hz, material=ceramic, decay=24ms, strike=0.88)
+let body = chirp(820Hz, 160Hz, curve=exp, dur=24ms)
+  |> env(attack=0.5ms, decay=16ms, sustain=0.0)
+  |> gain(-7dB)
 
-mix(body, snap)
-  |> hpf(90Hz)
+mix(tap, body)
+  |> hpf(95Hz)
   |> normalize(-12LUFS)
   |> limit(-1dB)
 "#,
@@ -90,23 +88,40 @@ seq("E5 G#5 B5", step=0.25b, synth=pluck, gate=2.4)
     Preset {
         name: "ui-whoosh",
         category: "ui",
-        description: "Smooth aerodynamic screen-transition whoosh",
-        code: r#"# Aerodynamic UI transition whoosh
-duration 0.65s
+        description: "Aerodynamic Doppler filter-sweep UI transition whoosh",
+        code: r#"# Aerodynamic arc-modulated filter-sweep whoosh
+duration 0.7s
 seed 23
 
 let air = noise(pink)
-  |> bpf(1100Hz, q=1.6)
-  |> env(attack=180ms, decay=340ms, sustain=0.0, release=80ms)
-let sweep = chirp(160Hz, 620Hz, curve=exp, dur=0.55s)
-  |> lpf(900Hz)
-  |> env(attack=160ms, decay=280ms, sustain=0.0)
-  |> gain(-9dB)
+  |> bpf(cutoff=arc(240Hz, 3400Hz, 220Hz, pos=0.42), q=2.1)
+  |> env(attack=180ms, decay=380ms, sustain=0.0, release=80ms)
+let body = chirp(150Hz, 580Hz, curve=exp, dur=0.58s)
+  |> lpf(cutoff=arc(220Hz, 1400Hz, 200Hz, pos=0.42), q=1.2)
+  |> env(attack=150ms, decay=300ms, sustain=0.0)
+  |> gain(-8dB)
 
-mix(air, sweep)
+mix(air, body)
   |> chorus(rate=2.0Hz, depth=6ms, mix=0.35)
-  |> reverb(room=0.4, damp=0.5, mix=0.25)
+  |> reverb(room=0.42, damp=0.48, mix=0.26)
   |> normalize(-15LUFS)
+  |> limit(-1dB)
+"#,
+    },
+    Preset {
+        name: "ui-wood-tap",
+        category: "ui",
+        description: "Organic physical-modeled wood & marimba UI double tap",
+        code: r#"# Organic physical-modeled woodblock & marimba UI tap
+duration 0.42s
+seed 17
+
+let tap1 = modal(G5, material=wood, decay=95ms, strike=0.8)
+let tap2 = at(85ms, modal(C6, material=marimba, decay=180ms, strike=0.72) |> gain(-2dB))
+
+mix(tap1, tap2)
+  |> reverb(room=0.28, damp=0.5, mix=0.18)
+  |> normalize(-14LUFS)
   |> limit(-1dB)
 "#,
     },
@@ -244,21 +259,62 @@ repeat(4, 420ms, step)
     Preset {
         name: "game-sword",
         category: "game",
-        description: "Metallic blade unsheathe & ring foley",
-        code: r#"# Metallic sword slash & steel ring
+        description: "Physical metal modal blade unsheathe & ring foley",
+        code: r#"# Physical metal sword slash & steel resonance
 duration 0.95s
 seed 77
 
 let slash = noise(white)
-  |> bpf(2600Hz, q=2.2)
+  |> bpf(cutoff=ramp(1400Hz, 4200Hz), q=2.2)
   |> env(attack=18ms, decay=150ms, sustain=0.0)
-let steel = at(15ms, fm(1180Hz, ratio=2.76, index=5.2, decay=380ms, dur=850ms)
-  |> hpf(900Hz)
-  |> env(attack=2ms, decay=580ms, sustain=0.0, release=120ms)
-  |> gain(-5dB))
+let steel = at(12ms, modal(1040Hz, material=metal, decay=680ms, strike=0.92, dur=900ms)
+  |> hpf(750Hz)
+  |> gain(-4dB))
 
 mix(slash, steel)
   |> reverb(room=0.5, damp=0.3, mix=0.28)
+  |> normalize(-13LUFS)
+  |> limit(-1dB)
+"#,
+    },
+    Preset {
+        name: "game-wobble-bass",
+        category: "game",
+        description: "LFO-modulated resonant Moog ladder dubstep/sci-fi wobble bass",
+        code: r#"# LFO-modulated resonant Moog ladder wobble bass
+bpm 140
+duration 2.4s
+seed 303
+
+let growl = (saw(E1) + saw(E2) * 0.5 + square(B1, pw=0.35) * 0.35)
+  |> ladder(cutoff=lfo(3.5Hz, 140Hz, 2800Hz, shape=sine), res=0.68)
+  |> drive(2.4)
+  |> env(attack=20ms, decay=1.8s, sustain=0.6, release=180ms)
+let sub = sine(E1) |> env(attack=20ms, decay=1.8s, sustain=0.7, release=180ms) |> gain(-4dB)
+
+mix(growl, sub)
+  |> compress(threshold=-14dB, ratio=4, attack=6ms, release=70ms, makeup=2dB)
+  |> normalize(-12LUFS)
+  |> limit(-1dB)
+"#,
+    },
+    Preset {
+        name: "game-shield-charge",
+        category: "game",
+        description: "Sweeping sci-fi energy shield charge & lock-in chime",
+        code: r#"# Sweeping sci-fi energy shield charge-up
+duration 1.6s
+seed 808
+
+let charge = pad("D5", detune=18, voices=5, dur=1.25s)
+  |> ladder(cutoff=ramp(180Hz, 6800Hz, curve=exp), res=0.62)
+  |> tremolo(rate=14Hz, depth=0.35)
+  |> env(attack=180ms, decay=900ms, sustain=0.25, release=150ms)
+let lock = at(1.1s, modal(D6, material=glass, decay=420ms, strike=0.85, dur=500ms) |> gain(-3dB))
+
+mix(charge, lock)
+  |> chorus(rate=1.8Hz, depth=5ms, mix=0.35)
+  |> reverb(room=0.55, damp=0.35, mix=0.3)
   |> normalize(-13LUFS)
   |> limit(-1dB)
 "#,
@@ -316,8 +372,8 @@ mix(arp, bass)
     Preset {
         name: "music-drum-groove",
         category: "music",
-        description: "Punchy synthesized 2-bar electronic breakbeat loop",
-        code: r#"# Pure-DSP synthesized 2-bar breakbeat groove
+        description: "Bus-compressed punchy 2-bar electronic breakbeat loop",
+        code: r#"# Pure-DSP synthesized & bus-compressed 2-bar breakbeat groove
 bpm 118
 duration 0.4s
 seed 808
@@ -332,6 +388,7 @@ let hats   = pattern("xoxoxoxoxoxoxoxo", h, step=0.25b)
 
 mix(kicks, snares, hats)
   |> loop(2)
+  |> compress(threshold=-14dB, ratio=4, attack=6ms, release=65ms, makeup=3dB)
   |> drive(0.9)
   |> reverb(room=0.28, damp=0.55, mix=0.14)
   |> normalize(-12LUFS)
@@ -339,24 +396,49 @@ mix(kicks, snares, hats)
 "#,
     },
     Preset {
+        name: "music-synthwave-lead",
+        category: "music",
+        description: "Sweeping 80s analog synthwave brassy riff with stereo ping-pong delay",
+        code: r#"# Sweeping 80s analog synthwave riff
+bpm 112
+duration 4.2s
+seed 1984
+
+let lead = seq("A4 . C5 D5 E5 . D5 C5 B4 . G4 . A4 . . .", step=0.5b, synth=saw, gate=1.35)
+  |> ladder(cutoff=arc(650Hz, 4200Hz, 900Hz, pos=0.45), res=0.42)
+  |> chorus(rate=1.3Hz, depth=5.5ms, mix=0.42)
+  |> delay(time=267ms, feedback=0.35, mix=0.3, pingpong=true)
+
+let bass = seq("A2 A2 A2 A2 F2 F2 F2 F2 G2 G2 G2 G2 E2 E2 E2 E2", step=0.5b, synth=saw, gate=0.85)
+  |> ladder(cutoff=lfo(0.5Hz, 320Hz, 1200Hz), res=0.35)
+  |> gain(-4dB)
+
+mix(lead, bass)
+  |> compress(threshold=-15dB, ratio=3.5, attack=10ms, release=80ms, makeup=2dB)
+  |> reverb(room=0.58, damp=0.38, mix=0.28)
+  |> normalize(-13LUFS)
+  |> limit(-1dB)
+"#,
+    },
+    Preset {
         name: "ambient-space-drone",
         category: "ambient",
-        description: "Deep evolving sci-fi orbital pad & sub harmonic drone",
-        code: r#"# Deep evolving orbital space drone
-duration 4.5s
+        description: "Breathing LFO-filtered orbital drone with seamless loop crossfade",
+        code: r#"# Deep breathing orbital space drone (seamlessly loopable)
+duration 5.0s
 seed 404
 
-let sub = sine(C2) |> env(attack=900ms, decay=1.0s, sustain=0.75, release=1.2s) |> gain(-6dB)
+let sub = sine(C2) |> env(attack=700ms, decay=1.0s, sustain=0.75, release=900ms) |> gain(-6dB)
 let shimmer = pad("Cadd9", detune=18, voices=5)
-  |> ladder(cutoff=950Hz, res=0.3)
-  |> tremolo(rate=0.45Hz, depth=0.35)
-  |> env(attack=1.1s, decay=1.0s, sustain=0.65, release=1.3s)
-let stardust = at(600ms, seq("G5 . D6 . E6 . B5 .", step=0.5s, synth=bell, gate=2.4) |> gain(-14dB))
+  |> ladder(cutoff=lfo(0.28Hz, 420Hz, 2100Hz, shape=sine), res=0.36)
+  |> env(attack=800ms, decay=1.0s, sustain=0.65, release=900ms)
+let stardust = at(500ms, seq("G5 . D6 . E6 . B5 .", step=0.5s, synth=bell, gate=2.4) |> gain(-14dB))
 
 mix(sub, shimmer, stardust)
   |> chorus(rate=0.35Hz, depth=8ms, mix=0.45)
-  |> reverb(room=0.9, damp=0.35, mix=0.55)
+  |> reverb(room=0.88, damp=0.35, mix=0.52)
   |> width(1.5)
+  |> seamless(crossfade=350ms)
   |> normalize(-16LUFS)
   |> limit(-1dB)
 "#,

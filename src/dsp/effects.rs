@@ -2,7 +2,7 @@
 //! Ping-Pong Delay, 4-channel Hadamard FDN Reverb, ITU-R BS.1770 K-weighted LUFS normalizer,
 //! and smooth brickwall true-peak limiter.
 
-use crate::dsp::{AudioBuffer, TAU, db_to_linear};
+use crate::dsp::{AudioBuffer, ModCurve, TAU, db_to_linear};
 use std::f64::consts::{FRAC_PI_4, PI};
 
 /// Smooth ADSR envelope generator.
@@ -80,19 +80,34 @@ pub enum FilterMode {
 /// Andrew Simper's Zero-Delay-Feedback (ZDF) State Variable Filter (SVF).
 /// Unconditionally stable across all cutoff frequencies up to Nyquist.
 pub fn svf_filter(buf: &mut AudioBuffer, mode: FilterMode, cutoff_hz: f64, q: f64) {
+    svf_filter_mod(buf, mode, &ModCurve::Constant(cutoff_hz), q);
+}
+
+/// Time-varying ZDF SVF filter supporting `sweep`, `arc`, and `lfo` cutoff modulation.
+pub fn svf_filter_mod(buf: &mut AudioBuffer, mode: FilterMode, cutoff: &ModCurve, q: f64) {
+    let n = buf.len();
+    if n == 0 {
+        return;
+    }
     let sr = buf.sample_rate as f64;
-    let fc = cutoff_hz.clamp(20.0, sr * 0.45);
+    let sr_u32 = buf.sample_rate;
     let q = q.clamp(0.15, 24.0);
-    let g = (PI * fc / sr).tan();
     let k = 1.0 / q;
-    let a1 = 1.0 / (1.0 + g * (g + k));
-    let a2 = g * a1;
-    let a3 = g * a2;
 
     let process_channel = |samples: &mut [f32]| {
         let mut ic1eq = 0.0f64;
         let mut ic2eq = 0.0f64;
-        for s in samples.iter_mut() {
+        let mut a1 = 0.0;
+        let mut a2 = 0.0;
+        let mut a3 = 0.0;
+        for (i, s) in samples.iter_mut().enumerate() {
+            if (i & 15) == 0 {
+                let fc = cutoff.sample(i, n, sr_u32).clamp(20.0, sr * 0.45);
+                let g = (PI * fc / sr).tan();
+                a1 = 1.0 / (1.0 + g * (g + k));
+                a2 = g * a1;
+                a3 = g * a2;
+            }
             let v0 = *s as f64;
             let v3 = v0 - ic2eq;
             let v1 = a1 * ic1eq + a2 * v3;
@@ -115,14 +130,28 @@ pub fn svf_filter(buf: &mut AudioBuffer, mode: FilterMode, cutoff_hz: f64, q: f6
 
 /// Nonlinear 4-pole Moog-style ladder lowpass filter with 2x oversampling.
 pub fn ladder_filter(buf: &mut AudioBuffer, cutoff_hz: f64, resonance: f64) {
-    let sr = buf.sample_rate as f64 * 2.0; // 2x oversampled for stability & warmth
-    let fc = cutoff_hz.clamp(30.0, buf.sample_rate as f64 * 0.42);
-    let g = (PI * fc / sr).tan();
-    let k = (resonance.clamp(0.0, 0.98)) * 3.85;
+    ladder_filter_mod(buf, &ModCurve::Constant(cutoff_hz), resonance);
+}
+
+/// Time-varying 2x-oversampled 4-pole Moog ladder filter with cutoff modulation.
+pub fn ladder_filter_mod(buf: &mut AudioBuffer, cutoff: &ModCurve, resonance: f64) {
+    let n = buf.len();
+    if n == 0 {
+        return;
+    }
+    let sr = buf.sample_rate as f64 * 2.0;
+    let sr_u32 = buf.sample_rate;
+    let max_fc = buf.sample_rate as f64 * 0.42;
+    let k = resonance.clamp(0.0, 0.98) * 3.85;
 
     let process_channel = |samples: &mut [f32]| {
         let mut s = [0.0f64; 4];
-        for sample in samples.iter_mut() {
+        let mut g = 0.0;
+        for (i, sample) in samples.iter_mut().enumerate() {
+            if (i & 15) == 0 {
+                let fc = cutoff.sample(i, n, sr_u32).clamp(30.0, max_fc);
+                g = (PI * fc / sr).tan();
+            }
             let input = *sample as f64;
             let mut out = 0.0;
             for _ in 0..2 {
@@ -142,6 +171,68 @@ pub fn ladder_filter(buf: &mut AudioBuffer, cutoff_hz: f64, resonance: f64) {
 
     process_channel(&mut buf.left);
     process_channel(&mut buf.right);
+}
+
+/// Smooth feed-forward stereo studio bus compressor with soft knee and makeup gain.
+pub fn compress(
+    buf: &mut AudioBuffer,
+    threshold_db: f64,
+    ratio: f64,
+    attack_sec: f64,
+    release_sec: f64,
+    makeup_db: f64,
+) {
+    let sr = buf.sample_rate as f64;
+    let ratio = ratio.clamp(1.0, 20.0);
+    let att = (-1.0 / (attack_sec.max(0.0005) * sr)).exp();
+    let rel = (-1.0 / (release_sec.max(0.005) * sr)).exp();
+    let makeup = db_to_linear(makeup_db.clamp(-12.0, 24.0));
+    let knee_w = 4.0;
+    let mut env_db = -90.0f64;
+
+    for i in 0..buf.len() {
+        let det = (buf.left[i].abs().max(buf.right[i].abs()) as f64).max(1e-6);
+        let det_db = 20.0 * det.log10();
+        if det_db > env_db {
+            env_db = att * env_db + (1.0 - att) * det_db;
+        } else {
+            env_db = rel * env_db + (1.0 - rel) * det_db;
+        }
+        let over = env_db - threshold_db;
+        let gr_db = if over <= -knee_w * 0.5 {
+            0.0
+        } else if over >= knee_w * 0.5 {
+            over * (1.0 - 1.0 / ratio)
+        } else {
+            let x = over + knee_w * 0.5;
+            (1.0 - 1.0 / ratio) * (x * x) / (2.0 * knee_w)
+        };
+        let gain = (db_to_linear(-gr_db) * makeup) as f32;
+        buf.left[i] *= gain;
+        buf.right[i] *= gain;
+    }
+}
+
+/// Fold tail into head using equal-power crossfade so loops play seamlessly with zero clicks.
+pub fn seamless(buf: &mut AudioBuffer, crossfade_sec: f64) {
+    let n = buf.len();
+    let xf = ((crossfade_sec.max(0.01) * buf.sample_rate as f64).round() as usize).min(n / 3);
+    if xf < 4 {
+        return;
+    }
+    let body_len = n - xf;
+    let mut out_l = buf.left[..body_len].to_vec();
+    let mut out_r = buf.right[..body_len].to_vec();
+
+    for i in 0..xf {
+        let t = i as f64 / xf as f64;
+        let fade_in = (t * std::f64::consts::FRAC_PI_2).sin() as f32;
+        let fade_out = (t * std::f64::consts::FRAC_PI_2).cos() as f32;
+        out_l[i] = out_l[i] * fade_in + buf.left[body_len + i] * fade_out;
+        out_r[i] = out_r[i] * fade_in + buf.right[body_len + i] * fade_out;
+    }
+    buf.left = out_l;
+    buf.right = out_r;
 }
 
 /// Warm analog tanh saturation with automatic output gain compensation.

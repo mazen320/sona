@@ -247,7 +247,7 @@
   <div class="main">
     <aside class="sidebar">
       <div class="sidebar-head">
-        <div class="section-label">Preset Library (16)</div>
+        <div class="section-label">Preset Library (20)</div>
         <div class="cat-tabs" id="cat-tabs">
           <button class="cat-tab active" data-cat="all">ALL</button>
           <button class="cat-tab" data-cat="ui">UI</button>
@@ -263,12 +263,12 @@
       <div class="pane-bar">
         <span class="patch-title" id="active-title">ui-confirm.sona</span>
         <div class="snippets">
-          <button class="chip" data-snip="|> lpf(1800Hz, q=1.2)">+ lpf</button>
-          <button class="chip" data-snip="|> ladder(cutoff=1600Hz, res=0.45)">+ ladder</button>
-          <button class="chip" data-snip="|> chorus(rate=1.2Hz, depth=4ms, mix=0.35)">+ chorus</button>
+          <button class="chip" data-snip="|> ladder(cutoff=lfo(2Hz, 220Hz, 2800Hz), res=0.55)">+ lfo filter</button>
+          <button class="chip" data-snip="|> lpf(cutoff=ramp(200Hz, 5200Hz), q=2.0)">+ sweep</button>
+          <button class="chip" data-snip="|> compress(threshold=-14dB, ratio=4, makeup=2dB)">+ compress</button>
           <button class="chip" data-snip="|> delay(time=180ms, feedback=0.35, mix=0.28, pingpong=true)">+ delay</button>
           <button class="chip" data-snip="|> reverb(room=0.55, damp=0.4, mix=0.3)">+ reverb</button>
-          <button class="chip" data-snip="|> bitcrush(bits=8, rate=11025Hz)">+ crush</button>
+          <button class="chip" data-snip="|> seamless(crossfade=200ms)">+ seamless</button>
         </div>
       </div>
       <div class="editor-wrap">

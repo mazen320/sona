@@ -143,10 +143,11 @@ mix(root, fifth, tick)
 | Category | Primitives |
 |---|---|
 | **Oscillators & Noise** | `sine`, `saw` (PolyBLEP), `square`/`pulse` (DC-compensated PolyBLEP), `tri`, `noise(white\|pink\|brown)` |
-| **Physical & Synth Voices** | `pluck` (Karplus-Strong), `fm` (decaying phase-mod), `chirp` (exp/lin sweep), `bell`, `pad` (stereo chord supersaw) |
+| **Physical & Synth Voices** | `modal` (physical resonator: `wood`/`glass`/`ceramic`/`metal`/`marimba`/`stone`), `pluck` (Karplus-Strong), `fm` (decaying phase-mod), `chirp` (exp/lin sweep), `bell`, `pad` (stereo chord supersaw) |
 | **Percussion & Foley** | `kick`, `snare`, `hat` (TR-808 6-osc metallic cluster) |
+| **Modulation Curves** | `ramp(start, end)`, `arc(start, peak, end, pos)`, `lfo(rate, min, max, shape)` — modulate filter cutoffs live |
 | **Sequencing & Composition** | `seq` (melody/chord step sequencer), `pattern` (velocity grid `X/x/o/g`), `mix`, `at`, `repeat`, `stereo`, ring-mod (`a * b`) |
-| **Filters & Dynamics** | `lpf`/`hpf`/`bpf`/`notch` (Zero-Delay-Feedback SVF), `ladder` (2× oversampled 4-pole Moog), `env` (ADSR), `fade`, `drive`, `bitcrush`, `normalize` (ITU-R BS.1770 LUFS & peak), `limit` (brickwall true-peak) |
+| **Filters & Dynamics** | `lpf`/`hpf`/`bpf`/`notch` (Zero-Delay-Feedback SVF), `ladder` (2× oversampled 4-pole Moog), `env` (ADSR), `fade`, `compress` (studio bus compressor), `seamless` (equal-power loop crossfade), `drive`, `bitcrush`, `normalize` (ITU-R BS.1770 LUFS & peak), `limit` (brickwall true-peak) |
 | **Space & Modulation** | `reverb` (4-ch Hadamard FDN stereo), `delay` (stereo/ping-pong), `chorus` (quadrature LFO), `tremolo`, `pan`, `width`, `reverse`, `trim`, `loop` |
 
 Run `sona docs` for the complete DSL reference.

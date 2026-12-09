@@ -6,6 +6,114 @@ pub mod generators;
 
 use std::f64::consts::PI;
 
+/// Time-varying parameter modulation curve (for filter cutoffs, sweeps, LFOs, arcs).
+#[derive(Debug, Clone)]
+pub enum ModCurve {
+    Constant(f64),
+    Sweep {
+        start: f64,
+        end: f64,
+        exponential: bool,
+    },
+    Arc {
+        start: f64,
+        peak_val: f64,
+        end: f64,
+        peak_pos: f64,
+    },
+    Lfo {
+        rate_hz: f64,
+        min: f64,
+        max: f64,
+        shape: LfoShape,
+        phase: f64,
+    },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum LfoShape {
+    Sine,
+    Triangle,
+    Saw,
+}
+
+impl ModCurve {
+    /// Sample the modulation curve at frame `frame` out of `total_frames` at `sample_rate`.
+    #[inline]
+    pub fn sample(&self, frame: usize, total_frames: usize, sample_rate: u32) -> f64 {
+        let frac = if total_frames <= 1 {
+            0.0
+        } else {
+            (frame as f64 / (total_frames - 1) as f64).clamp(0.0, 1.0)
+        };
+        match *self {
+            ModCurve::Constant(v) => v,
+            ModCurve::Sweep {
+                start,
+                end,
+                exponential,
+            } => {
+                if exponential && start > 0.0 && end > 0.0 {
+                    start * (end / start).powf(frac)
+                } else {
+                    start + (end - start) * frac
+                }
+            }
+            ModCurve::Arc {
+                start,
+                peak_val,
+                end,
+                peak_pos,
+            } => {
+                let p = peak_pos.clamp(0.02, 0.98);
+                if frac <= p {
+                    let u = frac / p;
+                    let smooth = u * u * (3.0 - 2.0 * u);
+                    if start > 0.0 && peak_val > 0.0 {
+                        start * (peak_val / start).powf(smooth)
+                    } else {
+                        start + (peak_val - start) * smooth
+                    }
+                } else {
+                    let u = (frac - p) / (1.0 - p);
+                    let smooth = u * u * (3.0 - 2.0 * u);
+                    if peak_val > 0.0 && end > 0.0 {
+                        peak_val * (end / peak_val).powf(smooth)
+                    } else {
+                        peak_val + (end - peak_val) * smooth
+                    }
+                }
+            }
+            ModCurve::Lfo {
+                rate_hz,
+                min,
+                max,
+                shape,
+                phase,
+            } => {
+                let t = frame as f64 / sample_rate as f64;
+                let cyc = (rate_hz * t + phase).rem_euclid(1.0);
+                let norm = match shape {
+                    LfoShape::Sine => 0.5 * (1.0 - (TAU * cyc).cos()),
+                    LfoShape::Triangle => {
+                        if cyc < 0.5 {
+                            cyc * 2.0
+                        } else {
+                            (1.0 - cyc) * 2.0
+                        }
+                    }
+                    LfoShape::Saw => cyc,
+                };
+                if min > 0.0 && max > 0.0 {
+                    min * (max / min).powf(norm)
+                } else {
+                    min + (max - min) * norm
+                }
+            }
+        }
+    }
+}
+
 pub const DEFAULT_SAMPLE_RATE: u32 = 44_100;
 pub const TAU: f64 = 2.0 * PI;
 

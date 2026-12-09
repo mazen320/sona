@@ -457,3 +457,139 @@ pub fn pad(
         right: right.into_iter().map(|v| v as f32).collect(),
     })
 }
+
+/// Physical Modal Resonator Bank: excites a set of material-specific resonant modes
+/// with a short physical strike impulse (realistic wood, glass, ceramic, metal, stone, marimba).
+pub fn modal(
+    sample_rate: u32,
+    frames: usize,
+    base_hz: f64,
+    material: &str,
+    decay_sec: f64,
+    strike: f64,
+    rng: &mut Rng,
+) -> AudioBuffer {
+    // Each mode: (frequency_ratio, relative_amplitude, relative_decay_multiplier)
+    let modes: &[(f64, f64, f64)] = match material.to_ascii_lowercase().as_str() {
+        "wood" => &[
+            (1.00, 1.00, 1.00),
+            (2.76, 0.45, 0.58),
+            (4.12, 0.24, 0.34),
+            (5.43, 0.14, 0.22),
+            (7.18, 0.08, 0.14),
+        ],
+        "marimba" => &[
+            (1.00, 1.00, 1.00),
+            (4.00, 0.42, 0.55),
+            (9.98, 0.16, 0.25),
+            (16.2, 0.06, 0.12),
+        ],
+        "glass" => &[
+            (1.00, 1.00, 1.00),
+            (2.32, 0.55, 0.78),
+            (3.86, 0.34, 0.58),
+            (5.49, 0.20, 0.42),
+            (7.35, 0.12, 0.28),
+            (9.21, 0.07, 0.18),
+        ],
+        "ceramic" => &[
+            (1.00, 1.00, 1.00),
+            (1.89, 0.62, 0.65),
+            (3.14, 0.38, 0.40),
+            (4.71, 0.22, 0.25),
+            (6.48, 0.12, 0.15),
+        ],
+        "metal" => &[
+            (1.00, 1.00, 1.00),
+            (1.58, 0.72, 0.88),
+            (2.41, 0.54, 0.74),
+            (3.19, 0.42, 0.60),
+            (4.53, 0.30, 0.46),
+            (6.12, 0.22, 0.34),
+            (7.89, 0.15, 0.24),
+        ],
+        "stone" => &[
+            (1.00, 1.00, 1.00),
+            (1.43, 0.65, 0.55),
+            (2.19, 0.40, 0.32),
+            (3.07, 0.25, 0.20),
+            (4.31, 0.15, 0.12),
+        ],
+        _ => &[
+            // Default glassy bell
+            (1.00, 1.00, 1.00),
+            (2.00, 0.55, 0.75),
+            (2.76, 0.38, 0.55),
+            (4.07, 0.20, 0.38),
+            (5.40, 0.12, 0.24),
+        ],
+    };
+
+    let sr = sample_rate as f64;
+    let nyquist = sr * 0.46;
+    let decay_sec = decay_sec.max(0.012);
+    let strike = strike.clamp(0.05, 1.0);
+    let strike_len = ((0.002 + (1.0 - strike) * 0.006) * sr).round() as usize;
+
+    // Generate short physical mallet/impact exciter impulse
+    let mut exciter = vec![0.0f64; frames];
+    let mut lp = 0.0;
+    for i in 0..strike_len.min(frames) {
+        let env = (std::f64::consts::PI * (i as f64 / strike_len.max(1) as f64)).sin();
+        let raw = rng.next_bipolar() * 0.6 + env * 0.8;
+        lp = lp + (0.25 + 0.7 * strike) * (raw - lp);
+        exciter[i] = lp * env;
+    }
+
+    let mut left = vec![0.0f64; frames];
+    let mut right = vec![0.0f64; frames];
+
+    // Bank of damped 2-pole resonators (with subtle L/R stereo modal detuning)
+    for (m_idx, &(ratio, amp, d_mul)) in modes.iter().enumerate() {
+        let freq = base_hz * ratio;
+        if freq <= 20.0 || freq >= nyquist {
+            continue;
+        }
+        let mode_decay = (decay_sec * d_mul).max(0.006);
+        let radius = (-4.6 / (mode_decay * sr)).exp().clamp(0.5, 0.99995);
+
+        let pan = if m_idx == 0 {
+            0.0
+        } else if m_idx % 2 == 0 {
+            0.22
+        } else {
+            -0.22
+        };
+        let angle = (pan + 1.0) * std::f64::consts::FRAC_PI_4;
+        let gl = angle.cos() * amp;
+        let gr = angle.sin() * amp;
+
+        let omega = TAU * freq / sr;
+        let a1 = -2.0 * radius * omega.cos();
+        let a2 = radius * radius;
+        let gain = (1.0 - radius) * 2.4;
+
+        let mut y1 = 0.0f64;
+        let mut y2 = 0.0f64;
+        for i in 0..frames {
+            let y = gain * exciter[i] - a1 * y1 - a2 * y2;
+            y2 = y1;
+            y1 = y;
+            left[i] += y * gl;
+            right[i] += y * gr;
+        }
+    }
+
+    // Soft-normalize resonator bank so strike amplitude stays musical
+    let peak = left
+        .iter()
+        .chain(right.iter())
+        .fold(0.0f64, |acc, &v| acc.max(v.abs()));
+    let scale = if peak > 1e-6 { 0.88 / peak } else { 1.0 };
+
+    AudioBuffer {
+        sample_rate,
+        left: left.into_iter().map(|v| (v * scale) as f32).collect(),
+        right: right.into_iter().map(|v| (v * scale) as f32).collect(),
+    }
+}

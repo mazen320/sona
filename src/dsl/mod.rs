@@ -51,9 +51,15 @@ pub fn dsl_reference() -> &'static str {
 - `snare(tone=195Hz, snappy=0.75, decay=160ms)`
 - `hat(decay=55ms, metallic=0.8)`            — TR-808 6-osc metallic hi-hat
 - `bell(freq|note, decay=450ms)`             — harmonic chime/bell
+- `modal(freq|note, material=wood|glass|ceramic|metal|marimba|stone, decay=250ms, strike=0.7)` — physical modal resonator
 - `pad("Cmaj7", detune=12, voices=4)`        — lush stereo chord pad
 - `seq("C4 E4 G4 B4 . G4", step=0.5b, synth=pluck|saw|sine|square|fm|bell)`
 - `pattern("X...x..x..x.o...", sound, step=0.25b)` — X=1.0, x=0.85, o=0.55, g=0.30
+
+## Parameter Modulation Curves (pass into filter cutoffs!)
+- `ramp(200Hz, 4800Hz, curve=exp|lin)`       — smooth frequency sweep
+- `arc(250Hz, 3400Hz, 280Hz, pos=0.35)`      — rise to peak, then fall back
+- `lfo(2Hz, 300Hz, 2600Hz, shape=sine|tri|saw)` — cyclic filter LFO modulation
 
 ## Composition & Mixing
 - `let name = expr`                          — bind reusable audio layers
@@ -76,6 +82,8 @@ pub fn dsl_reference() -> &'static str {
 - `reverb(room=0.55, damp=0.45, mix=0.30)`   — 4-ch Hadamard FDN stereo reverb
 - `tremolo(rate=5Hz, depth=0.5)`
 - `reverse()` / `trim(start, end)` / `loop(2)`
+- `compress(threshold=-16dB, ratio=4, attack=8ms, release=80ms, makeup=2dB)` — studio bus compressor
+- `seamless(crossfade=180ms)`                — equal-power tail-to-head loop crossfade
 - `normalize(-14LUFS)` or `normalize(-1dB)`
 - `limit(-1dB)`                              — brickwall true-peak limiter
 

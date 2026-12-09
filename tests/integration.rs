@@ -68,8 +68,8 @@ fn test_json_roundtrip() {
 }
 
 #[test]
-fn test_all_16_presets_compile_clean_and_pass_qa() {
-    assert_eq!(PRESETS.len(), 16);
+fn test_all_20_presets_compile_clean_and_pass_qa() {
+    assert_eq!(PRESETS.len(), 20);
     for preset in PRESETS {
         let buf = dsl::render_source(preset.code, &RenderOptions::default())
             .unwrap_or_else(|e| panic!("Preset '{}' failed: {}", preset.name, e));
@@ -90,6 +90,45 @@ fn test_all_16_presets_compile_clean_and_pass_qa() {
             preset.name, report.notes
         );
     }
+}
+
+#[test]
+fn test_unused_audio_expression_is_rejected() {
+    let bad = "sine(440Hz)\nsine(880Hz)";
+    let err = dsl::render_source(bad, &RenderOptions::default()).unwrap_err();
+    assert!(
+        err.contains("unused audio expression"),
+        "unexpected error: {}",
+        err
+    );
+}
+
+#[test]
+fn test_v02_modal_modulation_compress_and_seamless() {
+    for mat in &["wood", "glass", "ceramic", "metal", "marimba", "stone"] {
+        let code = format!(
+            "duration 0.35s; modal(440Hz, material={}, decay=180ms) |> normalize(-14LUFS) |> limit(-1dB)",
+            mat
+        );
+        let buf = dsl::render_source(&code, &RenderOptions::default()).unwrap();
+        let report = analysis::analyze(&buf);
+        assert_eq!(report.verdict, "pass", "modal {} failed: {:?}", mat, report.notes);
+    }
+
+    let mod_code = r#"
+duration 1.2s
+saw(110Hz)
+  |> ladder(cutoff=lfo(2Hz, 200Hz, 3000Hz, shape=tri), res=0.5)
+  |> compress(threshold=-14dB, ratio=4, makeup=2dB)
+  |> seamless(crossfade=150ms)
+  |> normalize(-14LUFS)
+  |> limit(-1dB)
+"#;
+    let buf = dsl::render_source(mod_code, &RenderOptions::default()).unwrap();
+    let report = analysis::analyze(&buf);
+    assert_eq!(report.verdict, "pass");
+    // Seamless folded 150ms tail into head -> duration ~ 1.05s
+    assert!(report.duration_sec > 1.0 && report.duration_sec < 1.12);
 }
 
 #[test]

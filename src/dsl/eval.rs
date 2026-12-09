@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use crate::dsp::{
-    AudioBuffer, DEFAULT_SAMPLE_RATE, Rng, db_to_linear,
+    AudioBuffer, DEFAULT_SAMPLE_RATE, LfoShape, ModCurve, Rng, db_to_linear,
     effects::{self, FilterMode},
     generators::{self, NoiseColor},
     parse_chord_hz, parse_note_hz,
@@ -31,6 +31,7 @@ enum Value {
     Number(f64, Unit),
     String(String),
     Bool(bool),
+    Curve(ModCurve),
 }
 
 struct EvalContext {
@@ -91,6 +92,13 @@ impl EvalContext {
                 "Line {}, col {}: expected numeric value",
                 span.line, span.col
             )),
+        }
+    }
+
+    fn to_curve(&self, v: &Value, span: Span) -> Result<ModCurve, String> {
+        match v {
+            Value::Curve(c) => Ok(c.clone()),
+            _ => Ok(ModCurve::Constant(self.to_hz(v, span)?)),
         }
     }
 
@@ -162,7 +170,7 @@ pub fn eval_program(program: &Program, opts: &RenderOptions) -> Result<AudioBuff
         vars: HashMap::new(),
     };
 
-    let mut last_audio: Option<AudioBuffer> = None;
+    let mut last_audio: Option<(AudioBuffer, Span)> = None;
 
     for stmt in &program.statements {
         match stmt {
@@ -171,9 +179,17 @@ pub fn eval_program(program: &Program, opts: &RenderOptions) -> Result<AudioBuff
                 ctx.vars.insert(name.clone(), val);
             }
             Stmt::Expr(expr) => {
+                if let Some((_, prev_span)) = last_audio {
+                    return Err(format!(
+                        "Line {}, col {}: unused audio expression on line {} would be discarded. Bind layers with `let name = ...` or combine them using `mix(...)` or `+`.",
+                        expr.span().line,
+                        expr.span().col,
+                        prev_span.line
+                    ));
+                }
                 let val = eval_expr(&mut ctx, expr)?;
                 match val {
-                    Value::Audio(b) => last_audio = Some(b),
+                    Value::Audio(b) => last_audio = Some((b, expr.span())),
                     _ => {
                         return Err(format!(
                             "Line {}, col {}: final expression must produce an audio signal",
@@ -186,7 +202,7 @@ pub fn eval_program(program: &Program, opts: &RenderOptions) -> Result<AudioBuff
         }
     }
 
-    last_audio.ok_or_else(|| {
+    last_audio.map(|(b, _)| b).ok_or_else(|| {
         "Program produced no audio output (add an audio expression at the end of the script)"
             .to_string()
     })
@@ -219,10 +235,11 @@ fn eval_expr(ctx: &mut EvalContext, expr: &Expr) -> Result<Value, String> {
             if let Some(hz) = parse_note_hz(name) {
                 return Ok(Value::Number(hz, Unit::Hz));
             }
-            // Common bare keyword identifiers used as enum values (white, pink, brown, exp, lin, etc.)
+            // Common bare keyword identifiers used as enum values
             match name.as_str() {
                 "white" | "pink" | "brown" | "exp" | "lin" | "sine" | "saw" | "square" | "tri"
-                | "pluck" | "fm" | "bell" | "peak" | "lufs" => Ok(Value::String(name.clone())),
+                | "pluck" | "fm" | "bell" | "peak" | "lufs" | "wood" | "glass" | "ceramic"
+                | "metal" | "marimba" | "stone" => Ok(Value::String(name.clone())),
                 _ => Err(format!(
                     "Line {}, col {}: undefined identifier '{}'",
                     span.line, span.col, name
@@ -532,6 +549,112 @@ fn eval_call(ctx: &mut EvalContext, name: &str, ea: &EvalArgs, span: Span) -> Re
                 None => 0.45,
             };
             Ok(Value::Audio(generators::bell(sr, frames, freq, decay)))
+        }
+        "modal" => {
+            let freq = match ea.get(0, &["freq", "note", "f"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 440.0,
+            };
+            let material = match ea.get(1, &["material", "mat", "type"]) {
+                Some((Value::String(s), _)) => s.clone(),
+                _ => "glass".to_string(),
+            };
+            let decay = match ea.get(2, &["decay"]) {
+                Some((v, sp)) => {
+                    let (n, u) = ctx.to_num(v, *sp)?;
+                    ctx.to_seconds(n, u)
+                }
+                None => 0.25,
+            };
+            let strike = match ea.get(3, &["strike", "hardness", "bright"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.72,
+            };
+            Ok(Value::Audio(generators::modal(
+                sr,
+                frames,
+                freq,
+                &material,
+                decay,
+                strike,
+                &mut ctx.rng,
+            )))
+        }
+        "ramp" => {
+            let start = match ea.get(0, &["start", "from"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 200.0,
+            };
+            let end = match ea.get(1, &["end", "to"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 4000.0,
+            };
+            let exp = match ea.get(2, &["curve"]) {
+                Some((Value::String(s), _)) => s.to_ascii_lowercase() != "lin",
+                _ => true,
+            };
+            Ok(Value::Curve(ModCurve::Sweep {
+                start,
+                end,
+                exponential: exp,
+            }))
+        }
+        "arc" => {
+            let start = match ea.get(0, &["start", "from"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 250.0,
+            };
+            let peak_val = match ea.get(1, &["peak", "mid", "max"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 3200.0,
+            };
+            let end = match ea.get(2, &["end", "to"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => start,
+            };
+            let peak_pos = match ea.get(3, &["pos", "at", "peak_pos"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.35,
+            };
+            Ok(Value::Curve(ModCurve::Arc {
+                start,
+                peak_val,
+                end,
+                peak_pos,
+            }))
+        }
+        "lfo" => {
+            let rate = match ea.get(0, &["rate", "freq"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 1.0,
+            };
+            let min = match ea.get(1, &["min", "lo", "from"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 200.0,
+            };
+            let max = match ea.get(2, &["max", "hi", "to"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 2400.0,
+            };
+            let shape = match ea.get(3, &["shape", "wave"]) {
+                Some((Value::String(s), _)) => match s.to_ascii_lowercase().as_str() {
+                    "tri" | "triangle" => LfoShape::Triangle,
+                    "saw" => LfoShape::Saw,
+                    _ => LfoShape::Sine,
+                },
+                _ => LfoShape::Sine,
+            };
+            let phase = match ea.get(4, &["phase"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.0,
+            };
+            Ok(Value::Curve(ModCurve::Lfo {
+                rate_hz: rate,
+                min,
+                max,
+                shape,
+                phase,
+            }))
         }
         "pad" | "chord" => {
             let chord = match ea.get(0, &["chord", "notes", "note"]) {
@@ -846,62 +969,103 @@ fn eval_stage(
         }
         "lpf" | "lowpass" => {
             let cutoff = match ea.get(0, &["cutoff", "freq", "f"]) {
-                Some((v, sp)) => ctx.to_hz(v, *sp)?,
-                None => 2000.0,
+                Some((v, sp)) => ctx.to_curve(v, *sp)?,
+                None => ModCurve::Constant(2000.0),
             };
             let q = match ea.get(1, &["q", "res"]) {
                 Some((v, sp)) => ctx.to_num(v, *sp)?.0,
                 None => 0.707,
             };
-            effects::svf_filter(&mut buf, FilterMode::LowPass, cutoff, q);
+            effects::svf_filter_mod(&mut buf, FilterMode::LowPass, &cutoff, q);
             Ok(buf)
         }
         "hpf" | "highpass" => {
             let cutoff = match ea.get(0, &["cutoff", "freq", "f"]) {
-                Some((v, sp)) => ctx.to_hz(v, *sp)?,
-                None => 200.0,
+                Some((v, sp)) => ctx.to_curve(v, *sp)?,
+                None => ModCurve::Constant(200.0),
             };
             let q = match ea.get(1, &["q", "res"]) {
                 Some((v, sp)) => ctx.to_num(v, *sp)?.0,
                 None => 0.707,
             };
-            effects::svf_filter(&mut buf, FilterMode::HighPass, cutoff, q);
+            effects::svf_filter_mod(&mut buf, FilterMode::HighPass, &cutoff, q);
             Ok(buf)
         }
         "bpf" | "bandpass" => {
             let cutoff = match ea.get(0, &["cutoff", "freq", "f"]) {
-                Some((v, sp)) => ctx.to_hz(v, *sp)?,
-                None => 1000.0,
+                Some((v, sp)) => ctx.to_curve(v, *sp)?,
+                None => ModCurve::Constant(1000.0),
             };
             let q = match ea.get(1, &["q", "res"]) {
                 Some((v, sp)) => ctx.to_num(v, *sp)?.0,
                 None => 1.5,
             };
-            effects::svf_filter(&mut buf, FilterMode::BandPass, cutoff, q);
+            effects::svf_filter_mod(&mut buf, FilterMode::BandPass, &cutoff, q);
             Ok(buf)
         }
         "notch" => {
             let cutoff = match ea.get(0, &["cutoff", "freq", "f"]) {
-                Some((v, sp)) => ctx.to_hz(v, *sp)?,
-                None => 1000.0,
+                Some((v, sp)) => ctx.to_curve(v, *sp)?,
+                None => ModCurve::Constant(1000.0),
             };
             let q = match ea.get(1, &["q", "res"]) {
                 Some((v, sp)) => ctx.to_num(v, *sp)?.0,
                 None => 2.0,
             };
-            effects::svf_filter(&mut buf, FilterMode::Notch, cutoff, q);
+            effects::svf_filter_mod(&mut buf, FilterMode::Notch, &cutoff, q);
             Ok(buf)
         }
         "ladder" | "moog" => {
             let cutoff = match ea.get(0, &["cutoff", "freq", "f"]) {
-                Some((v, sp)) => ctx.to_hz(v, *sp)?,
-                None => 1200.0,
+                Some((v, sp)) => ctx.to_curve(v, *sp)?,
+                None => ModCurve::Constant(1200.0),
             };
             let res = match ea.get(1, &["res", "resonance", "q"]) {
                 Some((v, sp)) => ctx.to_num(v, *sp)?.0,
                 None => 0.45,
             };
-            effects::ladder_filter(&mut buf, cutoff, res);
+            effects::ladder_filter_mod(&mut buf, &cutoff, res);
+            Ok(buf)
+        }
+        "compress" | "comp" => {
+            let thresh = match ea.get(0, &["threshold", "thresh"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => -16.0,
+            };
+            let ratio = match ea.get(1, &["ratio"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 4.0,
+            };
+            let attack = match ea.get(2, &["attack", "a"]) {
+                Some((v, sp)) => {
+                    let (n, u) = ctx.to_num(v, *sp)?;
+                    ctx.to_seconds(n, u)
+                }
+                None => 0.008,
+            };
+            let release = match ea.get(3, &["release", "r"]) {
+                Some((v, sp)) => {
+                    let (n, u) = ctx.to_num(v, *sp)?;
+                    ctx.to_seconds(n, u)
+                }
+                None => 0.08,
+            };
+            let makeup = match ea.get(4, &["makeup", "gain"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 2.0,
+            };
+            effects::compress(&mut buf, thresh, ratio, attack, release, makeup);
+            Ok(buf)
+        }
+        "seamless" => {
+            let xf = match ea.get(0, &["crossfade", "fade", "time"]) {
+                Some((v, sp)) => {
+                    let (n, u) = ctx.to_num(v, *sp)?;
+                    ctx.to_seconds(n, u)
+                }
+                None => 0.18,
+            };
+            effects::seamless(&mut buf, xf);
             Ok(buf)
         }
         "drive" | "saturate" => {
