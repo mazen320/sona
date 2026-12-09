@@ -62,6 +62,8 @@ pub fn dsl_reference() -> &'static str {
 ## Generators
 - `sine(freq, phase=0)`                      — pure sine oscillator
 - `saw(freq)`                                — anti-aliased PolyBLEP sawtooth
+- `supersaw(freq, voices=7, detune=18, width=0.85)` — JP-8000 stereo detuned supersaw stack
+- `sub(freq)`                                — clean punchy analog sub bass
 - `square(freq, pw=0.5)` / `pulse(...)`      — anti-aliased PolyBLEP pulse
 - `tri(freq)`                                — anti-aliased triangle
 - `noise(white | pink | brown)`              — stereo decorrelated noise
@@ -76,7 +78,7 @@ pub fn dsl_reference() -> &'static str {
 - `pad("Cmaj7", detune=12, voices=4)`        — lush stereo chord pad
 - `partials(spec, pitch=1.0, bright=1.0, width=0.35)` — 40-partial Spectral Modeling additive synth (emitted by `sona reverse --mode hifi`)
 - `residual(env_spec)`                       — stochastic transient/breath residual layer paired with `partials()`
-- `seq("C4 E4 G4 B4 . G4", step=0.5b, synth=pluck|saw|sine|square|fm|bell, swing=0, humanize=0ms)`
+- `seq("F2 F2! ~G#2 C3!", step=0.25b, synth=acid|supersaw|sub|pluck|saw|sine|square|fm|bell, swing=0, humanize=0ms)` — supports `~` TB-303 glide, `!` accent, or custom audio `voice=my_sound, root=C4`
 - `pattern("X...x..x..x.o...", sound, step=0.25b, swing=0, humanize=0ms)` — X=1.0, x=0.85, o=0.55, g=0.30
 
 ## Parameter Modulation Curves (pass into filter cutoffs!)
@@ -96,6 +98,7 @@ pub fn dsl_reference() -> &'static str {
 - `env(attack=5ms, decay=180ms, sustain=0.0, release=60ms)`
 - `fade(in=10ms, out=50ms)`
 - `lpf(cutoff, q=0.707)` / `hpf(...)` / `bpf(...)` / `notch(...)` (ZDF SVF)
+- `eq(low=0dB, mid=0dB, high=0dB, low_freq=140Hz, mid_freq=1000Hz, high_freq=6500Hz)` — 3-band RBJ parametric EQ
 - `ladder(cutoff, res=0.45)`                 — 4-pole Moog-style nonlinear LPF
 - `drive(amount=2.0)`                        — warm analog tanh saturation
 - `bitcrush(bits=8, rate=11025Hz)`           — retro quantization & decimation

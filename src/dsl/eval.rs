@@ -129,6 +129,15 @@ impl EvalArgs {
         }
         self.positional.get(pos)
     }
+
+    fn get_named(&self, names: &[&str]) -> Option<&(Value, Span)> {
+        for name in names {
+            if let Some(v) = self.named.get(*name) {
+                return Some(v);
+            }
+        }
+        None
+    }
 }
 
 pub fn eval_program(program: &Program, opts: &RenderOptions) -> Result<AudioBuffer, String> {
@@ -465,6 +474,40 @@ fn eval_call(ctx: &mut EvalContext, name: &str, ea: &EvalArgs, span: Span) -> Re
                 bright,
                 &mut ctx.rng,
             )))
+        }
+        "supersaw" => {
+            let freq = match ea.get(0, &["freq", "f", "note"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 220.0,
+            };
+            let voices = match ea.get(1, &["voices", "n"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0.round().max(1.0) as usize,
+                None => 7,
+            };
+            let detune = match ea.get(2, &["detune", "cents"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 18.0,
+            };
+            let width = match ea.get(3, &["width", "spread"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.85,
+            };
+            Ok(Value::Audio(generators::supersaw(
+                sr,
+                frames,
+                freq,
+                voices,
+                detune,
+                width,
+                &mut ctx.rng,
+            )))
+        }
+        "sub" => {
+            let freq = match ea.get(0, &["freq", "f", "note"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 55.0,
+            };
+            Ok(Value::Audio(generators::sub_bass(sr, frames, freq)))
         }
         "chirp" | "sweep" => {
             let start = match ea.get(0, &["start", "from"]) {
@@ -868,9 +911,18 @@ fn eval_seq(ctx: &mut EvalContext, ea: &EvalArgs, span: Span) -> Result<Value, S
         }
         None => (60.0 / ctx.bpm) * 0.5, // eighth note default
     };
+    let custom_voice: Option<AudioBuffer> = match ea.get(2, &["synth", "voice", "timbre", "sample"])
+    {
+        Some((Value::Audio(buf), _)) => Some(buf.clone()),
+        _ => None,
+    };
     let synth = match ea.get(2, &["synth", "voice", "timbre"]) {
         Some((Value::String(s), _)) => s.to_ascii_lowercase(),
         _ => "pluck".to_string(),
+    };
+    let root_hz = match ea.get_named(&["root", "base"]) {
+        Some((v, sp)) => ctx.to_hz(v, *sp)?,
+        None => 261.625565, // C4 default root for custom voice pitching
     };
     let gate = match ea.get(3, &["gate", "length"]) {
         Some((v, sp)) => ctx.to_num(v, *sp)?.0.clamp(0.1, 4.0),
@@ -894,12 +946,96 @@ fn eval_seq(ctx: &mut EvalContext, ea: &EvalArgs, span: Span) -> Result<Value, S
     }
     let sr = ctx.sample_rate;
     let step_frames = (step_sec * sr as f64).round() as usize;
+
+    // Dedicated monophonic TB-303 Acid engine (`synth="acid"|"acid303"|"303"`):
+    // supports `~` slide/glide prefix and `!` accent suffix with per-step resonant ladder envelope!
+    if custom_voice.is_none() && matches!(synth.as_str(), "acid" | "acid303" | "303") {
+        let cutoff_hz = match ea.get_named(&["cutoff", "freq"]) {
+            Some((v, sp)) => ctx.to_hz(v, *sp)?,
+            None => 720.0,
+        };
+        let resonance = match ea.get_named(&["res", "resonance", "q"]) {
+            Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+            None => 0.65,
+        };
+        let env_mod_hz = match ea.get_named(&["env_mod", "mod", "sweep"]) {
+            Some((v, sp)) => ctx.to_hz(v, *sp)?,
+            None => 2600.0,
+        };
+        let decay_sec = match ea.get_named(&["decay"]) {
+            Some((v, sp)) => {
+                let (n, u) = ctx.to_num(v, *sp)?;
+                ctx.to_seconds(n, u)
+            }
+            None => (step_sec * 1.15).clamp(0.06, 0.45),
+        };
+        let drive_amt = match ea.get_named(&["drive", "overdrive"]) {
+            Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+            None => 2.2,
+        };
+
+        let mut acid_steps = Vec::with_capacity(tokens.len());
+        for tok in &tokens {
+            if *tok == "." || *tok == "-" || *tok == "_" {
+                acid_steps.push(generators::AcidStep {
+                    freq: None,
+                    slide: false,
+                    accent: false,
+                });
+                continue;
+            }
+            let mut s = *tok;
+            let slide = if let Some(rest) = s.strip_prefix('~') {
+                s = rest;
+                true
+            } else {
+                false
+            };
+            let accent = if let Some(rest) = s.strip_suffix('!') {
+                s = rest;
+                true
+            } else {
+                false
+            };
+            let freqs = parse_chord_hz(s, 3).ok_or_else(|| {
+                format!(
+                    "Line {}, col {}: invalid note '{}' in acid seq()",
+                    span.line, span.col, tok
+                )
+            })?;
+            acid_steps.push(generators::AcidStep {
+                freq: freqs.first().copied(),
+                slide,
+                accent,
+            });
+        }
+        return Ok(Value::Audio(generators::acid303_sequence(
+            sr,
+            &acid_steps,
+            step_frames,
+            gate,
+            cutoff_hz,
+            resonance,
+            env_mod_hz,
+            decay_sec,
+            drive_amt,
+            swing,
+            humanize_sec,
+            &mut ctx.rng,
+        )));
+    }
+
     let note_frames = ((step_sec * gate * sr as f64).round() as usize).max(64);
     let extra_groove = ((step_sec * swing + humanize_sec) * sr as f64).ceil() as usize;
+    let max_voice_tail = custom_voice
+        .as_ref()
+        .map(|b| b.len().min(sr as usize * 4))
+        .unwrap_or(note_frames)
+        .max(note_frames);
     let total_frames = tokens
         .len()
         .saturating_mul(step_frames)
-        .saturating_add(note_frames)
+        .saturating_add(max_voice_tail)
         .saturating_add(extra_groove);
     if total_frames > MAX_BUFFER_FRAMES {
         return Err(format!(
@@ -913,7 +1049,17 @@ fn eval_seq(ctx: &mut EvalContext, ea: &EvalArgs, span: Span) -> Result<Value, S
         if *tok == "." || *tok == "-" || *tok == "_" {
             continue;
         }
-        let freqs = parse_chord_hz(tok, 4).ok_or_else(|| {
+        let mut s = *tok;
+        if let Some(rest) = s.strip_prefix('~') {
+            s = rest;
+        }
+        let accent_boost = if let Some(rest) = s.strip_suffix('!') {
+            s = rest;
+            1.32f32
+        } else {
+            1.0f32
+        };
+        let freqs = parse_chord_hz(s, 4).ok_or_else(|| {
             format!(
                 "Line {}, col {}: invalid note/chord '{}' in seq()",
                 span.line, span.col, tok
@@ -937,36 +1083,52 @@ fn eval_seq(ctx: &mut EvalContext, ea: &EvalArgs, span: Span) -> Result<Value, S
         let pos = ((idx * step_frames) as isize + swing_off + hum_off).max(0) as usize;
         let gain = 0.7 / (freqs.len() as f64).sqrt();
         for f in freqs {
-            let mut voice = match synth.as_str() {
-                "sine" => {
-                    let mut b = generators::sine(sr, note_frames, f, 0.0);
-                    effects::envelope(&mut b, 0.006, step_sec * 0.7, 0.15, 0.06);
-                    b
-                }
-                "saw" => {
-                    let mut b = generators::saw(sr, note_frames, f);
-                    effects::svf_filter(&mut b, FilterMode::LowPass, (f * 5.0).min(6000.0), 1.4);
-                    effects::envelope(&mut b, 0.008, step_sec * 0.65, 0.2, 0.08);
-                    b
-                }
-                "square" | "chip" => {
-                    let mut b = generators::pulse(sr, note_frames, f, 0.25);
-                    effects::envelope(&mut b, 0.002, step_sec * 0.5, 0.25, 0.04);
-                    b
-                }
-                "fm" => {
-                    let mut b = generators::fm(sr, note_frames, f, 2.0, 2.8, step_sec * 0.6);
-                    effects::envelope(&mut b, 0.003, step_sec * 0.8, 0.1, 0.08);
-                    b
-                }
-                "bell" => generators::bell(sr, note_frames, f, step_sec * 1.1),
-                _ => {
-                    let mut b = generators::pluck(sr, note_frames, f, 0.994, 0.72, &mut ctx.rng);
-                    effects::fade(&mut b, 0.002, 0.025);
-                    b
+            let mut voice = if let Some(ref sample_buf) = custom_voice {
+                let ratio = (f / root_hz.max(20.0)).clamp(0.125, 8.0);
+                effects::pitch_resample(sample_buf, ratio, max_voice_tail)
+            } else {
+                match synth.as_str() {
+                    "sine" => {
+                        let mut b = generators::sine(sr, note_frames, f, 0.0);
+                        effects::envelope(&mut b, 0.006, step_sec * 0.7, 0.15, 0.06);
+                        b
+                    }
+                    "sub" => {
+                        let mut b = generators::sub_bass(sr, note_frames, f);
+                        effects::envelope(&mut b, 0.004, step_sec * 0.75, 0.35, 0.05);
+                        b
+                    }
+                    "saw" => {
+                        let mut b = generators::saw(sr, note_frames, f);
+                        effects::svf_filter(&mut b, FilterMode::LowPass, (f * 5.0).min(6000.0), 1.4);
+                        effects::envelope(&mut b, 0.008, step_sec * 0.65, 0.2, 0.08);
+                        b
+                    }
+                    "supersaw" => {
+                        let mut b = generators::supersaw(sr, note_frames, f, 7, 18.0, 0.85, &mut ctx.rng);
+                        effects::svf_filter(&mut b, FilterMode::LowPass, (f * 6.5).min(8500.0), 1.1);
+                        effects::envelope(&mut b, 0.008, step_sec * 0.75, 0.35, 0.10);
+                        b
+                    }
+                    "square" | "chip" => {
+                        let mut b = generators::pulse(sr, note_frames, f, 0.25);
+                        effects::envelope(&mut b, 0.002, step_sec * 0.5, 0.25, 0.04);
+                        b
+                    }
+                    "fm" => {
+                        let mut b = generators::fm(sr, note_frames, f, 2.0, 2.8, step_sec * 0.6);
+                        effects::envelope(&mut b, 0.003, step_sec * 0.8, 0.1, 0.08);
+                        b
+                    }
+                    "bell" => generators::bell(sr, note_frames, f, step_sec * 1.1),
+                    _ => {
+                        let mut b = generators::pluck(sr, note_frames, f, 0.994, 0.72, &mut ctx.rng);
+                        effects::fade(&mut b, 0.002, 0.025);
+                        b
+                    }
                 }
             };
-            voice.scale(gain as f32 * vel_jitter);
+            voice.scale(gain as f32 * vel_jitter * accent_boost);
             out.mix_at(&voice, pos, 1.0);
         }
     }
@@ -1353,6 +1515,34 @@ fn eval_stage(
                 None => 0.3,
             };
             effects::reverb(&mut buf, room, damp, mix);
+            Ok(buf)
+        }
+        "eq" => {
+            let low_db = match ea.get(0, &["low", "bass", "lo"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.0,
+            };
+            let mid_db = match ea.get(1, &["mid", "mids"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.0,
+            };
+            let high_db = match ea.get(2, &["high", "treble", "hi", "air"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.0,
+            };
+            let low_hz = match ea.get_named(&["low_freq", "lf"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 140.0,
+            };
+            let mid_hz = match ea.get_named(&["mid_freq", "mf"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 1000.0,
+            };
+            let high_hz = match ea.get_named(&["high_freq", "hf"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 6500.0,
+            };
+            effects::eq(&mut buf, low_db, mid_db, high_db, low_hz, mid_hz, high_hz);
             Ok(buf)
         }
         "tremolo" => {

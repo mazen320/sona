@@ -756,3 +756,153 @@ fn biquad_highpass(sr: f64, fc: f64, q: f64) -> Biquad {
         a2: a2 / a0,
     }
 }
+
+fn biquad_low_shelf(sr: f64, fc: f64, q: f64, gain_db: f64) -> Biquad {
+    let a = 10.0_f64.powf(gain_db / 40.0);
+    let w0 = TAU * fc / sr;
+    let cos_w0 = w0.cos();
+    let sin_w0 = w0.sin();
+    let alpha = sin_w0 / (2.0 * q);
+    let two_sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
+
+    let b0 = a * ((a + 1.0) - (a - 1.0) * cos_w0 + two_sqrt_a_alpha);
+    let b1 = 2.0 * a * ((a - 1.0) - (a + 1.0) * cos_w0);
+    let b2 = a * ((a + 1.0) - (a - 1.0) * cos_w0 - two_sqrt_a_alpha);
+    let a0 = (a + 1.0) + (a - 1.0) * cos_w0 + two_sqrt_a_alpha;
+    let a1 = -2.0 * ((a - 1.0) + (a + 1.0) * cos_w0);
+    let a2 = (a + 1.0) + (a - 1.0) * cos_w0 - two_sqrt_a_alpha;
+    Biquad {
+        b0: b0 / a0,
+        b1: b1 / a0,
+        b2: b2 / a0,
+        a1: a1 / a0,
+        a2: a2 / a0,
+    }
+}
+
+fn biquad_peaking(sr: f64, fc: f64, q: f64, gain_db: f64) -> Biquad {
+    let a = 10.0_f64.powf(gain_db / 40.0);
+    let w0 = TAU * fc / sr;
+    let cos_w0 = w0.cos();
+    let sin_w0 = w0.sin();
+    let alpha = sin_w0 / (2.0 * q);
+
+    let b0 = 1.0 + alpha * a;
+    let b1 = -2.0 * cos_w0;
+    let b2 = 1.0 - alpha * a;
+    let a0 = 1.0 + alpha / a;
+    let a1 = -2.0 * cos_w0;
+    let a2 = 1.0 - alpha / a;
+    Biquad {
+        b0: b0 / a0,
+        b1: b1 / a0,
+        b2: b2 / a0,
+        a1: a1 / a0,
+        a2: a2 / a0,
+    }
+}
+
+/// Studio 3-band parametric EQ (low-shelf + peaking mid + high-shelf) using RBJ biquads.
+pub fn eq(
+    buf: &mut AudioBuffer,
+    low_db: f64,
+    mid_db: f64,
+    high_db: f64,
+    low_hz: f64,
+    mid_hz: f64,
+    high_hz: f64,
+) {
+    if buf.is_empty() {
+        return;
+    }
+    let sr = buf.sample_rate as f64;
+    let nyq = sr * 0.45;
+    let low_db = low_db.clamp(-24.0, 24.0);
+    let mid_db = mid_db.clamp(-24.0, 24.0);
+    let high_db = high_db.clamp(-24.0, 24.0);
+
+    let use_low = low_db.abs() > 0.01;
+    let use_mid = mid_db.abs() > 0.01;
+    let use_high = high_db.abs() > 0.01;
+    if !use_low && !use_mid && !use_high {
+        return;
+    }
+
+    let bq_low = biquad_low_shelf(sr, low_hz.clamp(25.0, nyq), 0.707, low_db);
+    let bq_mid = biquad_peaking(sr, mid_hz.clamp(80.0, nyq), 1.0, mid_db);
+    let bq_high = biquad_high_shelf(sr, high_hz.clamp(800.0, nyq), 0.707, high_db);
+
+    let mut sl_l = [0.0f64; 2];
+    let mut sl_r = [0.0f64; 2];
+    let mut sm_l = [0.0f64; 2];
+    let mut sm_r = [0.0f64; 2];
+    let mut sh_l = [0.0f64; 2];
+    let mut sh_r = [0.0f64; 2];
+
+    for i in 0..buf.len() {
+        let mut l = buf.left[i] as f64;
+        let mut r = buf.right[i] as f64;
+        if use_low {
+            l = bq_low.tick(l, &mut sl_l);
+            r = bq_low.tick(r, &mut sl_r);
+        }
+        if use_mid {
+            l = bq_mid.tick(l, &mut sm_l);
+            r = bq_mid.tick(r, &mut sm_r);
+        }
+        if use_high {
+            l = bq_high.tick(l, &mut sh_l);
+            r = bq_high.tick(r, &mut sh_r);
+        }
+        buf.left[i] = l as f32;
+        buf.right[i] = r as f32;
+    }
+}
+
+/// Resample an audio buffer by `ratio` (> 1.0 = higher pitch & shorter, < 1.0 = lower pitch & longer)
+/// using smooth 4-point Catmull-Rom cubic interpolation for playing custom user voices in `seq()`.
+pub fn pitch_resample(src: &AudioBuffer, ratio: f64, max_frames: usize) -> AudioBuffer {
+    if src.is_empty() || max_frames == 0 {
+        return AudioBuffer::silence(src.sample_rate, 1);
+    }
+    let ratio = ratio.clamp(0.125, 8.0);
+    let out_len = (((src.len() as f64) / ratio).round() as usize)
+        .clamp(1, max_frames.min(crate::dsp::MAX_BUFFER_FRAMES));
+    let n = src.len();
+    let sample_at = |ch: &[f32], pos: f64| -> f32 {
+        let i1 = (pos.floor() as isize).clamp(0, n as isize - 1) as usize;
+        let i0 = i1.saturating_sub(1);
+        let i2 = (i1 + 1).min(n - 1);
+        let i3 = (i1 + 2).min(n - 1);
+        let t = (pos - i1 as f64) as f32;
+        let y0 = ch[i0];
+        let y1 = ch[i1];
+        let y2 = ch[i2];
+        let y3 = ch[i3];
+        let a0 = -0.5 * y0 + 1.5 * y1 - 1.5 * y2 + 0.5 * y3;
+        let a1 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+        let a2 = -0.5 * y0 + 0.5 * y2;
+        let a3 = y1;
+        ((a0 * t + a1) * t + a2) * t + a3
+    };
+    let mut left = Vec::with_capacity(out_len);
+    let mut right = Vec::with_capacity(out_len);
+    for i in 0..out_len {
+        let pos = i as f64 * ratio;
+        if pos >= (n - 1) as f64 {
+            left.push(0.0);
+            right.push(0.0);
+        } else {
+            left.push(sample_at(&src.left, pos));
+            right.push(sample_at(&src.right, pos));
+        }
+    }
+    let mut out = AudioBuffer {
+        sample_rate: src.sample_rate,
+        left,
+        right,
+    };
+    // Tiny 3 ms de-click fade at tail
+    fade(&mut out, 0.001, 0.003);
+    out
+}

@@ -763,3 +763,228 @@ pub fn residual(
     }
     buf
 }
+
+/// Classic stereo detuned PolyBLEP supersaw (JP-8000 / Trance / Techno rave stack).
+pub fn supersaw(
+    sample_rate: u32,
+    frames: usize,
+    freq_hz: f64,
+    voices: usize,
+    detune_cents: f64,
+    stereo_width: f64,
+    rng: &mut Rng,
+) -> AudioBuffer {
+    let voices = voices.clamp(1, 9);
+    let detune_cents = detune_cents.clamp(0.0, 80.0);
+    let width = stereo_width.clamp(0.0, 1.0);
+    let sr = sample_rate as f64;
+    let mut left = vec![0.0f64; frames];
+    let mut right = vec![0.0f64; frames];
+    let norm = 0.85 / (voices as f64).sqrt();
+
+    for v in 0..voices {
+        let spread = if voices == 1 {
+            0.0
+        } else {
+            let lin = (v as f64 / (voices - 1) as f64) * 2.0 - 1.0;
+            // Slightly nonlinear golden spread avoids mechanical comb beating
+            lin.signum() * lin.abs().powf(1.18)
+        };
+        let f = (freq_hz * 2.0_f64.powf((spread * detune_cents) / 1200.0)).clamp(15.0, sr * 0.45);
+        let dt = f / sr;
+        let mut phase = (rng.next_bipolar() + 1.0) * 0.5;
+        let pan = (spread * width).clamp(-1.0, 1.0);
+        let angle = (pan + 1.0) * 0.25 * std::f64::consts::PI;
+        let gl = angle.cos() * norm;
+        let gr = angle.sin() * norm;
+
+        for i in 0..frames {
+            let s = (2.0 * phase - 1.0) - poly_blep(phase, dt);
+            left[i] += s * gl;
+            right[i] += s * gr;
+            phase = (phase + dt) % 1.0;
+        }
+    }
+
+    AudioBuffer {
+        sample_rate,
+        left: left.into_iter().map(|v| v.tanh() as f32).collect(),
+        right: right.into_iter().map(|v| v.tanh() as f32).collect(),
+    }
+}
+
+/// Clean punchy analog sub bass (fundamental sine + warm 2nd harmonic + micro attack pitch punch).
+pub fn sub_bass(sample_rate: u32, frames: usize, freq_hz: f64) -> AudioBuffer {
+    let sr = sample_rate as f64;
+    let base_f = freq_hz.clamp(20.0, sr * 0.4);
+    let mut out = Vec::with_capacity(frames);
+    let mut phase = 0.0f64;
+    for i in 0..frames {
+        let t = i as f64 / sr;
+        let f = base_f * (1.0 + 0.12 * (-t / 0.012).exp());
+        let s = (TAU * phase).sin() + 0.18 * (TAU * 2.0 * phase).sin();
+        out.push((s * 0.85) as f32);
+        phase = (phase + f / sr) % 1.0;
+    }
+    AudioBuffer::from_mono(sample_rate, out)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct AcidStep {
+    pub freq: Option<f64>,
+    pub slide: bool,
+    pub accent: bool,
+}
+
+/// Authentic monophonic TB-303 Acid Sequencer with continuous phase, exponential `~` slide/glide,
+/// `!` accent overdrive, and 2x-oversampled 4-pole resonant ladder filter with per-note envelope.
+#[allow(clippy::too_many_arguments)]
+pub fn acid303_sequence(
+    sample_rate: u32,
+    steps: &[AcidStep],
+    step_frames: usize,
+    gate: f64,
+    cutoff_hz: f64,
+    resonance: f64,
+    env_mod_hz: f64,
+    decay_sec: f64,
+    drive_amt: f64,
+    swing: f64,
+    humanize_sec: f64,
+    rng: &mut Rng,
+) -> AudioBuffer {
+    if steps.is_empty() || step_frames == 0 {
+        return AudioBuffer::silence(sample_rate, 1);
+    }
+    let sr = sample_rate as f64;
+    let tail = ((decay_sec * 1.5).max(0.18) * sr).round() as usize;
+    let extra_groove = ((step_frames as f64 * swing) + humanize_sec * sr).ceil() as usize;
+    let total_frames = steps
+        .len()
+        .saturating_mul(step_frames)
+        .saturating_add(tail)
+        .saturating_add(extra_groove)
+        .min(crate::dsp::MAX_BUFFER_FRAMES);
+
+    // Precompute exact trigger sample index for each step (with swing + humanize)
+    let mut triggers: Vec<(usize, usize, AcidStep)> = Vec::with_capacity(steps.len());
+    for (idx, &st) in steps.iter().enumerate() {
+        let swing_off = if idx % 2 == 1 {
+            (step_frames as f64 * swing).round() as isize
+        } else {
+            0
+        };
+        let hum_off = if humanize_sec > 0.0 {
+            (rng.next_bipolar() * humanize_sec * sr).round() as isize
+        } else {
+            0
+        };
+        let start = ((idx * step_frames) as isize + swing_off + hum_off).max(0) as usize;
+        let gate_frames = ((step_frames as f64 * gate.clamp(0.15, 1.4)).round() as usize).max(32);
+        triggers.push((start, gate_frames, st));
+    }
+
+    let mut out = vec![0.0f32; total_frames];
+    let mut phase = 0.0f64;
+    let mut cur_freq = steps
+        .iter()
+        .find_map(|s| s.freq)
+        .unwrap_or(55.0);
+    let mut target_freq = cur_freq;
+
+    let slide_coeff = (-1.0 / (0.055 * sr)).exp();
+    let amp_atk = 1.0 - (-1.0 / (0.003 * sr)).exp();
+    let amp_rel = (-1.0 / (0.032 * sr)).exp();
+    let base_decay = (-1.0 / (decay_sec.clamp(0.03, 1.5) * sr)).exp();
+    let accent_decay = (-1.0 / ((decay_sec * 0.65).clamp(0.025, 1.0) * sr)).exp();
+    let k = (resonance.clamp(0.0, 0.92)) * 3.85;
+    let drive = drive_amt.clamp(1.0, 5.0);
+
+    // 4-pole oversampled ladder state
+    let mut s1 = 0.0f64;
+    let mut s2 = 0.0f64;
+    let mut s3 = 0.0f64;
+    let mut s4 = 0.0f64;
+
+    let mut amp_env = 0.0f64;
+    let mut filt_env = 0.0f64;
+    let mut cur_accent = 0.0f64;
+    let mut gate_until = 0usize;
+    let mut active_slide = false;
+    let mut trig_idx = 0usize;
+
+    for i in 0..total_frames {
+        while trig_idx < triggers.len() && triggers[trig_idx].0 <= i {
+            let (start, gate_len, st) = triggers[trig_idx];
+            trig_idx += 1;
+            if let Some(f) = st.freq {
+                let next_is_slide = triggers
+                    .get(trig_idx)
+                    .map(|(_, _, ns)| ns.freq.is_some() && ns.slide)
+                    .unwrap_or(false);
+                if st.slide {
+                    // Exponential portamento glide from previous note, keep legato
+                    target_freq = f;
+                    active_slide = true;
+                    if st.accent {
+                        cur_accent = 1.0;
+                        filt_env = filt_env.max(0.85);
+                    }
+                } else {
+                    cur_freq = f;
+                    target_freq = f;
+                    active_slide = false;
+                    cur_accent = if st.accent { 1.0 } else { 0.0 };
+                    filt_env = 1.0;
+                }
+                gate_until = if next_is_slide {
+                    start.saturating_add(step_frames + 32)
+                } else {
+                    start.saturating_add(gate_len)
+                };
+            }
+        }
+
+        if active_slide {
+            cur_freq = slide_coeff * cur_freq + (1.0 - slide_coeff) * target_freq;
+        }
+
+        let gate_open = i < gate_until;
+        let target_amp = if gate_open { 1.0 + 0.35 * cur_accent } else { 0.0 };
+        if target_amp > amp_env {
+            amp_env += amp_atk * (target_amp - amp_env);
+        } else {
+            amp_env *= amp_rel;
+        }
+        let f_dec = if cur_accent > 0.5 { accent_decay } else { base_decay };
+        filt_env *= f_dec;
+
+        // Continuous-phase PolyBLEP sawtooth
+        let dt = (cur_freq / sr).clamp(0.0001, 0.45);
+        let raw_saw = (2.0 * phase - 1.0) - poly_blep(phase, dt);
+        phase = (phase + dt) % 1.0;
+
+        // Dynamic TB-303 cutoff + accent bite
+        let env_depth = env_mod_hz * (1.0 + 0.85 * cur_accent);
+        let fc = (cutoff_hz + env_depth * filt_env).clamp(40.0, sr * 0.42);
+        let f_norm = (std::f64::consts::PI * fc / (sr * 2.0)).min(0.45).tan();
+        let g = f_norm / (1.0 + f_norm);
+
+        // 2x oversampled 4-pole nonlinear ladder filter
+        let mut y = 0.0;
+        let driven_in = raw_saw * (1.0 + 0.35 * cur_accent);
+        for _ in 0..2 {
+            let inp = (driven_in - k * s4).tanh();
+            s1 += g * (inp - s1);
+            s2 += g * (s1.tanh() - s2);
+            s3 += g * (s2.tanh() - s3);
+            s4 += g * (s3.tanh() - s4);
+            y = s4;
+        }
+
+        let shaped = (y * drive * (1.0 + 0.3 * cur_accent)).tanh() / drive.sqrt();
+        out[i] = (shaped * amp_env * 0.82) as f32;
+    }
+
+    AudioBuffer::from_mono(sample_rate, out)
+}

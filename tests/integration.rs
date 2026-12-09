@@ -537,3 +537,106 @@ seq("C4 E4 G4 B4", step=0.5b, synth="pluck", swing=0.25, humanize=12ms)
     assert_eq!(h1.left, h1_repeat.left, "humanize must be 100% deterministic for same seed");
     assert_ne!(h1.left, h2.left, "different seeds with humanize should produce micro-groove variation");
 }
+
+#[test]
+fn test_acid303_glide_and_accent() {
+    let plain = dsl::render_source(
+        r#"
+bpm 136
+seq("F2 F2 G#2 C3", step=0.25b, synth="acid", cutoff=600Hz, res=0.7, env_mod=2400Hz)
+  |> normalize(-14LUFS) |> limit(-1.5dB)
+"#,
+        &RenderOptions::default(),
+    )
+    .expect("plain acid");
+
+    let accented_slide = dsl::render_source(
+        r#"
+bpm 136
+seq("F2 F2! ~G#2! ~C3!", step=0.25b, synth="acid", cutoff=600Hz, res=0.7, env_mod=2400Hz)
+  |> normalize(-14LUFS) |> limit(-1.5dB)
+"#,
+        &RenderOptions::default(),
+    )
+    .expect("accented slide acid");
+
+    let r_plain = analysis::analyze(&plain);
+    let r_acc = analysis::analyze(&accented_slide);
+    assert_eq!(r_acc.verdict, "pass");
+    assert_ne!(plain.left, accented_slide.left);
+    // Accents boost filter envelope modulation -> higher spectral centroid!
+    assert!(
+        r_acc.spectral_centroid_hz > r_plain.spectral_centroid_hz,
+        "TB-303 accents should brighten filter centroid: plain={} vs acc={}",
+        r_plain.spectral_centroid_hz,
+        r_acc.spectral_centroid_hz
+    );
+}
+
+#[test]
+fn test_supersaw_sub_and_3band_eq() {
+    let flat = dsl::render_source(
+        r#"
+duration 0.5s
+mix(supersaw(A3, voices=7, detune=20, width=0.9), sub(A1) * 0.4)
+  |> eq(low=0dB, mid=0dB, high=0dB)
+"#,
+        &RenderOptions::default(),
+    )
+    .expect("flat supersaw+sub");
+
+    let bright_eq = dsl::render_source(
+        r#"
+duration 0.5s
+mix(supersaw(A3, voices=7, detune=20, width=0.9), sub(A1) * 0.4)
+  |> eq(low=-8dB, mid=0dB, high=10dB, low_freq=180Hz, high_freq=4000Hz)
+"#,
+        &RenderOptions::default(),
+    )
+    .expect("bright eq");
+
+    let r_flat = analysis::analyze(&flat);
+    let r_bright = analysis::analyze(&bright_eq);
+    assert!(r_flat.stereo_width > 0.1, "supersaw should produce wide stereo image");
+    assert!(
+        r_bright.spectral_centroid_hz > r_flat.spectral_centroid_hz + 350.0,
+        "high-shelf boost + low-shelf cut should raise spectral centroid: flat={} vs bright={}",
+        r_flat.spectral_centroid_hz,
+        r_bright.spectral_centroid_hz
+    );
+}
+
+#[test]
+fn test_seq_custom_audio_voice_pitching() {
+    let low_melody = dsl::render_source(
+        r#"
+duration 0.3s
+bpm 120
+let my_bell = modal(C4, material=glass, decay=180ms, strike=0.8)
+seq("C3 E3 G3", step=0.5b, voice=my_bell, root=C4) |> normalize(-14LUFS) |> limit(-1.5dB)
+"#,
+        &RenderOptions::default(),
+    )
+    .expect("custom voice low");
+
+    let high_melody = dsl::render_source(
+        r#"
+duration 0.3s
+bpm 120
+let my_bell = modal(C4, material=glass, decay=180ms, strike=0.8)
+seq("C5 E5 G5", step=0.5b, voice=my_bell, root=C4) |> normalize(-14LUFS) |> limit(-1.5dB)
+"#,
+        &RenderOptions::default(),
+    )
+    .expect("custom voice high");
+
+    let r_low = analysis::analyze(&low_melody);
+    let r_high = analysis::analyze(&high_melody);
+    assert_eq!(r_high.verdict, "pass");
+    assert!(
+        r_high.spectral_centroid_hz > r_low.spectral_centroid_hz * 1.4,
+        "custom voice pitching did not shift pitch up: low={} vs high={}",
+        r_low.spectral_centroid_hz,
+        r_high.spectral_centroid_hz
+    );
+}
