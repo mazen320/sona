@@ -79,9 +79,10 @@ bpm 136
 duration 1.2s
 seed 101
 
-seq("E5 G#5 B5", step=0.25b, synth=pluck, gate=2.2)
+seq("E5 G#5 B5", step=0.25b, synth=pluck, gate=2.4)
+  |> lpf(3600Hz, q=0.75)
   |> chorus(rate=1.4Hz, depth=3.5ms, mix=0.25)
-  |> reverb(room=0.45, damp=0.4, mix=0.28)
+  |> reverb(room=0.45, damp=0.45, mix=0.28)
   |> normalize(-14LUFS)
   |> limit(-1dB)
 "#,
@@ -276,11 +277,11 @@ let c1 = pad("Fmaj7", detune=11, voices=4, dur=1.35s) |> env(attack=40ms, decay=
 let c2 = at(1.2s, pad("Em7", detune=11, voices=4, dur=1.35s) |> env(attack=40ms, decay=900ms, sustain=0.4, release=260ms))
 let c3 = at(2.4s, pad("Dm9", detune=11, voices=4, dur=1.35s) |> env(attack=40ms, decay=900ms, sustain=0.4, release=260ms))
 let c4 = at(3.6s, pad("Cmaj9", detune=11, voices=4, dur=1.45s) |> env(attack=40ms, decay=1000ms, sustain=0.35, release=320ms))
-let vinyl = noise(pink) |> hpf(2200Hz) |> gain(-32dB)
+let vinyl = noise(pink) |> bpf(2600Hz, q=0.9) |> gain(-38dB)
 
 mix(c1, c2, c3, c4)
-  |> ladder(cutoff=1650Hz, res=0.22)
-  |> drive(1.1)
+  |> ladder(cutoff=1550Hz, res=0.22)
+  |> drive(1.0)
   |> chorus(rate=0.6Hz, depth=5ms, mix=0.32)
   |> reverb(room=0.58, damp=0.55, mix=0.3)
   + vinyl

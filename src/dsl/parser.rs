@@ -126,29 +126,64 @@ impl Parser {
 
     fn parse_pipe(&mut self) -> Result<Expr, String> {
         let mut expr = self.parse_add()?;
-        while matches!(self.cur().kind, TokenKind::Pipe) {
-            self.advance();
-            let tok = self.advance();
-            let (stage_name, span) = match tok.kind {
-                TokenKind::Ident(id) => (id, tok.span),
-                _ => {
-                    return Err(format!(
-                        "Line {}, col {}: expected processor name after '|>'",
-                        tok.span.line, tok.span.col
-                    ));
+        loop {
+            match self.cur().kind {
+                TokenKind::Pipe => {
+                    self.advance();
+                    let tok = self.advance();
+                    let (stage_name, span) = match tok.kind {
+                        TokenKind::Ident(id) => (id, tok.span),
+                        _ => {
+                            return Err(format!(
+                                "Line {}, col {}: expected processor name after '|>'",
+                                tok.span.line, tok.span.col
+                            ));
+                        }
+                    };
+                    let args = if matches!(self.cur().kind, TokenKind::LParen) {
+                        self.parse_arg_list()?
+                    } else {
+                        Vec::new()
+                    };
+                    expr = Expr::Pipe {
+                        input: Box::new(expr),
+                        stage_name,
+                        args,
+                        span,
+                    };
                 }
-            };
-            let args = if matches!(self.cur().kind, TokenKind::LParen) {
-                self.parse_arg_list()?
-            } else {
-                Vec::new()
-            };
-            expr = Expr::Pipe {
-                input: Box::new(expr),
-                stage_name,
-                args,
-                span,
-            };
+                TokenKind::Plus | TokenKind::Minus => {
+                    let tok = self.advance();
+                    let op = match tok.kind {
+                        TokenKind::Plus => BinOp::Add,
+                        TokenKind::Minus => BinOp::Sub,
+                        _ => unreachable!(),
+                    };
+                    let right = self.parse_mul()?;
+                    expr = Expr::Binary {
+                        op,
+                        left: Box::new(expr),
+                        right: Box::new(right),
+                        span: tok.span,
+                    };
+                }
+                TokenKind::Star | TokenKind::Slash => {
+                    let tok = self.advance();
+                    let op = match tok.kind {
+                        TokenKind::Star => BinOp::Mul,
+                        TokenKind::Slash => BinOp::Div,
+                        _ => unreachable!(),
+                    };
+                    let right = self.parse_unary()?;
+                    expr = Expr::Binary {
+                        op,
+                        left: Box::new(expr),
+                        right: Box::new(right),
+                        span: tok.span,
+                    };
+                }
+                _ => break,
+            }
         }
         Ok(expr)
     }

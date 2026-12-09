@@ -192,6 +192,20 @@ fn test_mcp_protocol_initialize_list_and_render() {
 }
 
 #[test]
+fn test_pipe_followed_by_binary_add_preserves_chords() {
+    let lofi = sona::presets::find_preset("music-lofi-chord").unwrap();
+    let buf = dsl::render_source(lofi.code, &RenderOptions::default()).unwrap();
+    let report = analysis::analyze(&buf);
+    assert_eq!(report.verdict, "pass");
+    // Warm filtered jazz chords should have spectral centroid well below 1500 Hz (not 6kHz static!)
+    assert!(
+        report.spectral_centroid_hz < 1500.0,
+        "music-lofi-chord centroid too bright ({:.0} Hz) — chords missing?",
+        report.spectral_centroid_hz
+    );
+}
+
+#[test]
 fn test_all_example_scripts_pass_qa() {
     for path in &[
         "examples/sci_fi_portal.sona",
