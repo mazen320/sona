@@ -466,64 +466,99 @@ impl CompareReport {
     }
 }
 
-/// Compute a 24-band log-spaced spectral fingerprint (30 Hz..16 kHz) for timbre comparison.
-fn spectral_fingerprint(buf: &AudioBuffer) -> [f64; 24] {
-    let mut fp = [0.0f64; 24];
+/// Measure average Wiener spectral flatness (0.0 = pure harmonic/tonal, 1.0 = broadband white noise).
+pub fn spectral_flatness(buf: &AudioBuffer) -> f64 {
     if buf.is_empty() {
-        return fp;
+        return 0.0;
     }
     let mono = buf.mono_mix();
-    let fft_size = 2048usize;
+    let fft_size = 1024usize;
     let bins = fft_size / 2 + 1;
     let window = hann_window(fft_size);
-    let hop = 1024usize;
-    let mut avg_mag = vec![0.0f64; bins];
     let mut work = vec![Complex::default(); fft_size];
-    let mut frames = 0usize;
-    let mut pos = 0usize;
+    let slices = 8usize;
+    let mut sum_flat = 0.0f64;
+    let mut counted = 0usize;
 
-    loop {
+    for s in 0..slices {
+        let start = if mono.len() > fft_size {
+            s * (mono.len() - fft_size) / slices.max(1)
+        } else {
+            0
+        };
+        let mut energy = 0.0;
         for i in 0..fft_size {
-            let s = mono.get(pos + i).copied().unwrap_or(0.0) as f64;
+            let v = mono.get(start + i).copied().unwrap_or(0.0) as f64;
+            energy += v * v;
+            work[i] = Complex::new(v * window[i], 0.0);
+        }
+        if energy < 1e-7 {
+            continue;
+        }
+        fft_in_place(&mut work);
+        let mut log_sum = 0.0;
+        let mut arith_sum = 0.0;
+        let active_bins = bins.saturating_sub(2).max(1);
+        for b in 2..bins {
+            let p = (work[b].re * work[b].re + work[b].im * work[b].im).max(1e-18);
+            log_sum += p.ln();
+            arith_sum += p;
+        }
+        let geom = (log_sum / active_bins as f64).exp();
+        let arith = arith_sum / active_bins as f64;
+        if arith > 1e-18 {
+            sum_flat += (geom / arith).clamp(0.0, 1.0);
+            counted += 1;
+        }
+    }
+    if counted == 0 {
+        0.0
+    } else {
+        (sum_flat / counted as f64).clamp(0.0, 1.0)
+    }
+}
+
+/// Compute a 2D time-frequency STFT fingerprint (16 time slices x 24 log-frequency bands = 384 cells).
+/// Prevents sweeping chirps or broadband static from cheating tonal/melodic similarity!
+fn stft_grid_fingerprint(buf: &AudioBuffer) -> [f64; 384] {
+    let mut grid = [0.0f64; 384];
+    if buf.is_empty() {
+        return grid;
+    }
+    let mono = buf.mono_mix();
+    let fft_size = 1024usize;
+    let bins = fft_size / 2 + 1;
+    let window = hann_window(fft_size);
+    let mut work = vec![Complex::default(); fft_size];
+    let hz_per_bin = buf.sample_rate as f64 / fft_size as f64;
+    let f_min = 40.0f64;
+    let f_max = 12_000.0f64.min(buf.sample_rate as f64 * 0.48);
+    let ratio = (f_max / f_min).powf(1.0 / 24.0);
+
+    for t in 0..16 {
+        let center = (t as f64 + 0.5) / 16.0 * mono.len() as f64;
+        let start = (center as isize - (fft_size / 2) as isize).max(0) as usize;
+        for i in 0..fft_size {
+            let s = mono.get(start + i).copied().unwrap_or(0.0) as f64;
             work[i] = Complex::new(s * window[i], 0.0);
         }
         fft_in_place(&mut work);
-        for b in 0..bins {
-            avg_mag[b] += work[b].mag();
-        }
-        frames += 1;
-        if pos + fft_size >= mono.len() || frames >= 256 {
-            break;
-        }
-        pos += hop;
-    }
-    if frames == 0 {
-        return fp;
-    }
 
-    let hz_per_bin = buf.sample_rate as f64 / fft_size as f64;
-    let f_min = 30.0f64;
-    let f_max = 16_000.0f64.min(buf.sample_rate as f64 * 0.48);
-    let ratio = (f_max / f_min).powf(1.0 / 24.0);
-
-    for band in 0..24 {
-        let lo = f_min * ratio.powi(band as i32);
-        let hi = lo * ratio;
-        let mut sum = 0.0;
-        let mut cnt = 0usize;
-        for (b, &m) in avg_mag.iter().enumerate().skip(1) {
-            let f = b as f64 * hz_per_bin;
-            if f >= lo && f < hi {
-                sum += m / frames as f64;
-                cnt += 1;
+        for band in 0..24 {
+            let lo = f_min * ratio.powi(band as i32);
+            let hi = lo * ratio;
+            let b0 = ((lo / hz_per_bin).floor() as usize).clamp(1, bins - 1);
+            let b1 = ((hi / hz_per_bin).ceil() as usize).clamp(b0 + 1, bins);
+            let mut sum = 0.0;
+            for b in b0..b1 {
+                sum += work[b].mag();
             }
-        }
-        if cnt > 0 {
-            // Log compression matches human loudness perception across bands
-            fp[band] = (1.0 + sum / cnt as f64).ln();
+            let avg = sum / (b1 - b0).max(1) as f64;
+            // Mild power compression emphasizes true spectral peaks over broadband noise floor
+            grid[t * 24 + band] = avg.powf(0.6);
         }
     }
-    fp
+    grid
 }
 
 /// Compute a 32-slice normalized RMS temporal envelope profile.
@@ -562,14 +597,30 @@ fn cosine_sim(a: &[f64], b: &[f64]) -> f64 {
     }
 }
 
-/// Compare a candidate audio buffer against a reference buffer (spectral + envelope similarity + coaching hints).
+/// Compare a candidate audio buffer against a reference buffer (2D STFT + envelope + tonality similarity).
 pub fn compare(reference: &AudioBuffer, candidate: &AudioBuffer) -> CompareReport {
     let ref_rep = analyze(reference);
     let cand_rep = analyze(candidate);
 
-    let spec_sim = cosine_sim(&spectral_fingerprint(reference), &spectral_fingerprint(candidate)) * 100.0;
-    let env_sim = cosine_sim(&envelope_fingerprint(reference), &envelope_fingerprint(candidate)) * 100.0;
-    let overall = 0.65 * spec_sim + 0.35 * env_sim;
+    let tf_sim = cosine_sim(
+        &stft_grid_fingerprint(reference),
+        &stft_grid_fingerprint(candidate),
+    ) * 100.0;
+    let env_sim =
+        cosine_sim(&envelope_fingerprint(reference), &envelope_fingerprint(candidate)) * 100.0;
+
+    // Penalize tonal-vs-static noise mismatches (e.g., white noise masquerading as a musical chord)
+    let ref_flat = spectral_flatness(reference);
+    let cand_flat = spectral_flatness(candidate);
+    let tonality_gap = (ref_flat - cand_flat).abs();
+    let tonality_penalty = if tonality_gap > 0.15 {
+        ((tonality_gap - 0.15) * 85.0).min(45.0)
+    } else {
+        0.0
+    };
+
+    let spec_sim = (tf_sim - tonality_penalty).clamp(0.0, 100.0);
+    let overall = (0.68 * spec_sim + 0.32 * env_sim).clamp(0.0, 100.0);
 
     let delta_lufs = cand_rep.integrated_lufs - ref_rep.integrated_lufs;
     let delta_peak = cand_rep.peak_dbfs - ref_rep.peak_dbfs;

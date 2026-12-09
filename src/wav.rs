@@ -97,6 +97,10 @@ pub fn decode_wav(bytes: &[u8]) -> Result<AudioBuffer, String> {
             channels = u16::from_le_bytes([chunk[2], chunk[3]]);
             sample_rate = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
             bits_per_sample = u16::from_le_bytes([chunk[14], chunk[15]]);
+            // Support WAVE_FORMAT_EXTENSIBLE (0xFFFE) used by DAWs & 24/32-bit studio WAVs
+            if audio_format == 0xFFFE && chunk.len() >= 40 {
+                audio_format = u16::from_le_bytes([chunk[24], chunk[25]]);
+            }
         } else if id == b"data" {
             data_slice = Some(chunk);
         }
@@ -135,6 +139,9 @@ pub fn decode_wav(bytes: &[u8]) -> Result<AudioBuffer, String> {
                 Ok((v as f64 / 2_147_483_648.0) as f32)
             }
             (3, 32) => Ok(f32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]])),
+            (3, 64) => Ok(f64::from_le_bytes([
+                slice[0], slice[1], slice[2], slice[3], slice[4], slice[5], slice[6], slice[7],
+            ]) as f32),
             _ => Err(format!(
                 "Unsupported WAV format={} bits={}",
                 audio_format, bits_per_sample

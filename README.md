@@ -7,7 +7,7 @@ Write a few lines of Unix-pipe `.sona` audio code and render studio-mastered ste
 
 Ships as a single **539 KB** safe-Rust binary (`#![forbid(unsafe_code)]`) with **CLI**, **MCP server (7 tools)**, **Agent Skill (`SKILL.md`)**, an **embedded interactive Web Studio**, a **283 KB zero-dependency WebAssembly build (`web/sona.wasm`)** with drag-and-drop WAV→Code & auto-generated live synth macro sliders, and a **Zero-Asset Playable Browser Demo (`web/demo.html`)** with 0 KB of audio files.
 
-![sona Reverse Synthesis Proof: Windows notify.wav (228 KB) -> 436 bytes of .sona code (97.6% match)](docs/reverse_notify_proof.png)
+![sona Reverse Synthesis Proof: Windows tada.wav (285 KB) -> 666 bytes of harmonic-chord .sona code (88.0% 2D STFT match)](docs/reverse_tada_proof.png)
 
 ![sona Web Studio](docs/studio_preview.png)
 

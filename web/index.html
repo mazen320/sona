@@ -221,6 +221,11 @@
         <input id="seed-input" type="number" value="42" min="0" />
         <button class="icon-btn" id="btn-rand-seed" title="Randomize Seed">RNG</button>
       </div>
+      <div class="control-group" title="Master Output Volume (ear-safe default 50%)">
+        <span>VOL</span>
+        <input id="master-vol" type="range" min="0" max="100" value="50" style="width:62px;accent-color:#38e0c4;" />
+        <span id="master-vol-lbl">50%</span>
+      </div>
       <button class="primary" id="btn-render" title="Ctrl+Enter">RENDER + PLAY</button>
       <button id="btn-stop">STOP</button>
       <button id="btn-loop">LOOP</button>
@@ -587,8 +592,14 @@ async function playFrom(offsetSec) {
   analyser.fftSize = 2048;
   analyser.smoothingTimeConstant = 0.78;
 
+  const gainNode = state.audioCtx.createGain();
+  const volPct = parseInt(el('master-vol')?.value || '50', 10);
+  gainNode.gain.value = (volPct / 100) * 0.85;
+  state.masterGain = gainNode;
+
   src.connect(analyser);
-  analyser.connect(state.audioCtx.destination);
+  analyser.connect(gainNode);
+  gainNode.connect(state.audioCtx.destination);
 
   const clamped = Math.max(0, Math.min(offsetSec, state.audioBuffer.duration - 0.01));
   src.start(0, clamped);
@@ -755,6 +766,11 @@ el('btn-loop').onclick = () => {
 el('btn-rand-seed').onclick = () => {
   el('seed-input').value = Math.floor(Math.random() * 99999);
   renderAndPlay(true);
+};
+el('master-vol').oninput = () => {
+  const v = parseInt(el('master-vol').value, 10);
+  el('master-vol-lbl').textContent = v + '%';
+  if (state.masterGain) state.masterGain.gain.value = (v / 100) * 0.85;
 };
 el('btn-share').onclick = async () => {
   const hash = encodePatchHash(editor.value, parseInt(el('seed-input').value || '42', 10), parseInt(el('sample-rate').value, 10));

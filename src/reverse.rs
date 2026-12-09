@@ -1,8 +1,6 @@
 //! Pure-Rust Inverse Audio Synthesis Engine (`sona reverse`):
-//! Turns any real-world WAV recording into clean, editable, parameterized `.sona` code
-//! via acoustic feature extraction + multi-archetype tournament + coordinate pattern search.
-
-use std::f64::consts::PI;
+//! Turns real-world WAV recordings into clean, musical, editable, parameterized `.sona` code
+//! via acoustic feature extraction, polyphonic peak/timeline transcription, and pattern-search tuning.
 
 use crate::analysis::{self, CompareReport};
 use crate::dsl::{self, RenderOptions};
@@ -55,9 +53,18 @@ impl ReverseResult {
 }
 
 #[derive(Debug, Clone)]
+struct TimelineEvent {
+    time_ms: f64,
+    dur_ms: f64,
+    rel_db: f64,
+    peaks: Vec<(f64, f64)>, // (freq_hz, rel_db within event)
+}
+
+#[derive(Debug, Clone)]
 struct ExtractedFeatures {
     duration_sec: f64,
     target_lufs: f64,
+    flatness: f64,
     f0_start: f64,
     f0_mid: f64,
     f0_end: f64,
@@ -67,13 +74,16 @@ struct ExtractedFeatures {
     centroid_hz: f64,
     rolloff_hz: f64,
     stereo_width: f64,
-    events: Vec<(f64, f64)>, // (time_ms, dominant_hz)
+    global_peaks: Vec<(f64, f64)>, // top spectral peaks (hz, rel_db)
+    timeline: Vec<TimelineEvent>,  // time-segmented polyphonic note/chord events
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Archetype {
-    TonalSaw,
+    HarmonicChord,
+    PolyphonicTimeline,
     TonalSine,
+    TonalSaw,
     ChirpSweep,
     KickImpact,
     ModalWood,
@@ -82,12 +92,13 @@ enum Archetype {
     BellChime,
     FmPluck,
     NoiseShaped,
-    MultiChime,
 }
 
 impl Archetype {
     fn name(self) -> &'static str {
         match self {
+            Archetype::HarmonicChord => "harmonic-chord",
+            Archetype::PolyphonicTimeline => "polyphonic-timeline",
             Archetype::TonalSaw => "subtractive-saw",
             Archetype::TonalSine => "tonal-sine",
             Archetype::ChirpSweep => "pitch-chirp",
@@ -98,12 +109,11 @@ impl Archetype {
             Archetype::BellChime => "harmonic-bell",
             Archetype::FmPluck => "fm-synth",
             Archetype::NoiseShaped => "filtered-noise",
-            Archetype::MultiChime => "multi-onset-chime",
         }
     }
 }
 
-/// Reverse-engineer any decoded `AudioBuffer` into editable, parameterized `.sona` code.
+/// Reverse-engineer any decoded `AudioBuffer` into clean, editable, parameterized `.sona` code.
 pub fn reverse_audio(reference: &AudioBuffer, opts: &ReverseOptions) -> Result<ReverseResult, String> {
     if reference.is_empty() {
         return Err("Cannot reverse empty audio buffer".to_string());
@@ -116,7 +126,7 @@ pub fn reverse_audio(reference: &AudioBuffer, opts: &ReverseOptions) -> Result<R
 
     let features = extract_features(reference, &ref_report);
 
-    // Downsample reference to 22050 Hz for ultra-fast optimization search
+    // Downsample reference to 22050 Hz for fast optimization search
     let search_sr = reference.sample_rate.min(22_050);
     let ref_fast = if reference.sample_rate > search_sr {
         resample_linear(reference, search_sr)
@@ -124,7 +134,7 @@ pub fn reverse_audio(reference: &AudioBuffer, opts: &ReverseOptions) -> Result<R
         reference.clone()
     };
 
-    // Build candidate archetype roster
+    // Build candidate archetype roster — NEVER allow NoiseShaped on tonal audio!
     let mut roster = vec![
         Archetype::TonalSine,
         Archetype::TonalSaw,
@@ -135,16 +145,21 @@ pub fn reverse_audio(reference: &AudioBuffer, opts: &ReverseOptions) -> Result<R
         Archetype::ModalMetal,
         Archetype::BellChime,
         Archetype::FmPluck,
-        Archetype::NoiseShaped,
     ];
-    if features.events.len() >= 2 {
-        roster.push(Archetype::MultiChime);
+    if features.global_peaks.len() >= 2 {
+        roster.push(Archetype::HarmonicChord);
+    }
+    if features.timeline.len() >= 2 {
+        roster.push(Archetype::PolyphonicTimeline);
+    }
+    if features.flatness > 0.28 {
+        roster.push(Archetype::NoiseShaped);
     }
 
     let mut iterations = 0usize;
     let mut scored: Vec<(Archetype, [f64; 6], f64)> = Vec::new();
 
-    // Phase 1: Broad tournament across all physical & synthesis archetypes
+    // Phase 1: Broad tournament across eligible physical, tonal, & polyphonic archetypes
     for &arch in &roster {
         let g = initial_genome(arch, &features);
         let s = eval_genome(arch, &g, &features, &ref_fast, search_sr);
@@ -172,7 +187,7 @@ pub fn reverse_audio(reference: &AudioBuffer, opts: &ReverseOptions) -> Result<R
         };
         let mut used = 0usize;
 
-        for &step in &[0.16f64, 0.07, 0.025] {
+        for &step in &[0.14f64, 0.06, 0.025] {
             for dim in 0..6 {
                 if used >= per_arch_budget {
                     break;
@@ -248,10 +263,9 @@ fn eval_genome(
         Err(_) => return -100.0,
     };
     let cmp = analysis::compare(ref_fast, &cand);
-    // Bonus for close spectral centroid alignment
-    let cent_err = (cmp.delta_centroid_hz.abs() / (feat.centroid_hz.max(150.0))).min(2.0);
+    let cent_err = (cmp.delta_centroid_hz.abs() / feat.centroid_hz.max(150.0)).min(2.0);
     let cent_bonus = (1.0 - cent_err * 0.5).clamp(0.0, 1.0) * 100.0;
-    0.58 * cmp.spectral_similarity_pct + 0.32 * cmp.envelope_similarity_pct + 0.10 * cent_bonus
+    0.62 * cmp.spectral_similarity_pct + 0.28 * cmp.envelope_similarity_pct + 0.10 * cent_bonus
 }
 
 fn initial_genome(arch: Archetype, f: &ExtractedFeatures) -> [f64; 6] {
@@ -259,13 +273,21 @@ fn initial_genome(arch: Archetype, f: &ExtractedFeatures) -> [f64; 6] {
         ((hz.clamp(35.0, 5000.0) / 35.0).ln() / (5000.0_f64 / 35.0).ln()).clamp(0.0, 1.0)
     };
     let norm_cut = |hz: f64| -> f64 {
-        ((hz.clamp(120.0, 14000.0) / 120.0).ln() / (14000.0_f64 / 120.0).ln()).clamp(0.0, 1.0)
+        ((hz.clamp(150.0, 12000.0) / 150.0).ln() / (12000.0_f64 / 150.0).ln()).clamp(0.0, 1.0)
     };
     let atk = (f.attack_ms / 250.0).clamp(0.0, 1.0);
     let dec = (f.decay_ms / (f.duration_sec * 1000.0).max(50.0)).clamp(0.08, 0.95);
-    let rev = (f.stereo_width * 0.7).clamp(0.05, 0.55);
+    let rev = (f.stereo_width * 0.65).clamp(0.06, 0.45);
 
     match arch {
+        Archetype::HarmonicChord | Archetype::PolyphonicTimeline => [
+            0.5, // tune = 1.0x exact extracted pitch
+            norm_cut(f.rolloff_hz.max(f.centroid_hz * 1.6)),
+            f.sustain_ratio.clamp(0.05, 0.8),
+            atk,
+            dec,
+            rev,
+        ],
         Archetype::ChirpSweep => [
             norm_freq(f.f0_start),
             norm_freq(f.f0_end),
@@ -283,8 +305,8 @@ fn initial_genome(arch: Archetype, f: &ExtractedFeatures) -> [f64; 6] {
             0.12,
         ],
         Archetype::NoiseShaped => [
-            norm_cut(f.centroid_hz * 0.85),
-            norm_cut(f.rolloff_hz.max(f.centroid_hz * 1.2)),
+            norm_cut(f.centroid_hz * 0.8),
+            norm_cut(f.rolloff_hz.min(5500.0).max(f.centroid_hz * 1.1)),
             0.35,
             atk,
             dec,
@@ -307,13 +329,14 @@ fn lerp_log(t: f64, lo: f64, hi: f64) -> f64 {
 
 fn emit_sona_code(arch: Archetype, g: &[f64; 6], f: &ExtractedFeatures, label: &str) -> String {
     let dur = f.duration_sec.clamp(0.06, 8.0);
-    let lufs = f.target_lufs.clamp(-24.0, -7.0);
+    // Ear-safe loudness ceiling (-16 LUFS max so reversed patches never blast headphones)
+    let lufs = f.target_lufs.clamp(-24.0, -16.0);
     let f_main = lerp_log(g[0], 35.0, 5000.0);
-    let cutoff = lerp_log(g[1], 120.0, 14000.0);
-    let atk_ms = (1.0 + g[3] * g[3] * 260.0).round();
-    let dec_ms = (20.0 + g[4] * (dur * 950.0).max(40.0)).round();
-    let rel_ms = (25.0 + (1.0 - g[4] * 0.4) * (dur * 350.0)).round().min(800.0);
-    let rev_mix = (g[5] * 0.65).clamp(0.0, 0.65);
+    let cutoff = lerp_log(g[1], 150.0, 12000.0);
+    let atk_ms = (2.0 + g[3] * g[3] * 240.0).round();
+    let dec_ms = (25.0 + g[4] * (dur * 950.0).max(40.0)).round();
+    let rel_ms = (30.0 + (1.0 - g[4] * 0.4) * (dur * 350.0)).round().min(800.0);
+    let rev_mix = (g[5] * 0.55).clamp(0.0, 0.55);
 
     let header = format!(
         "# Reverse-synthesized from '{}' (archetype: {})\nduration {:.2}s\nseed 42\n",
@@ -323,39 +346,115 @@ fn emit_sona_code(arch: Archetype, g: &[f64; 6], f: &ExtractedFeatures, label: &
     );
 
     match arch {
+        Archetype::HarmonicChord => {
+            let tune = 0.88 + g[0] * 0.24; // centered at 1.00x
+            let sustain = (g[2] * 0.85).clamp(0.05, 0.85);
+            let mut body = format!(
+                "{header}param tune = {:.3} (0.5..2.0)\nparam cutoff = {:.0}Hz (250Hz..12000Hz)\nparam space = {:.2} (0..0.6)\n\n",
+                tune, cutoff, rev_mix
+            );
+            let mut names = Vec::new();
+            for (idx, &(hz, rel_db)) in f.global_peaks.iter().take(6).enumerate() {
+                let n = format!("p{}", idx + 1);
+                body.push_str(&format!(
+                    "let {n} = sine({:.1}Hz * tune) |> gain({:.1}dB)\n",
+                    hz,
+                    rel_db.clamp(-24.0, 0.0)
+                ));
+                names.push(n);
+            }
+            body.push_str(&format!(
+                "mix({})\n  |> env(attack={:.0}ms, decay={:.0}ms, sustain={:.2}, release={:.0}ms)\n  |> lpf(cutoff)\n  |> reverb(room=0.45, damp=0.45, mix=space)\n  |> normalize({:.1}LUFS)\n  |> limit(-1.5dB)\n",
+                names.join(", "),
+                atk_ms,
+                dec_ms,
+                sustain,
+                rel_ms,
+                lufs
+            ));
+            body
+        }
+        Archetype::PolyphonicTimeline => {
+            let tune = 0.90 + g[0] * 0.20;
+            let tail_scale = 0.65 + g[4] * 0.95;
+            let mut body = format!(
+                "{header}param tune = {:.3} (0.5..2.0)\nparam cutoff = {:.0}Hz (300Hz..12000Hz)\nparam space = {:.2} (0..0.6)\n\n",
+                tune, cutoff, rev_mix
+            );
+            let mut event_names = Vec::new();
+            for (idx, ev) in f.timeline.iter().take(8).enumerate() {
+                let en = format!("e{}", idx + 1);
+                let mut partials = Vec::new();
+                for &(hz, p_db) in ev.peaks.iter().take(3) {
+                    partials.push(format!(
+                        "sine({:.1}Hz * tune) |> gain({:.1}dB)",
+                        hz,
+                        p_db.clamp(-20.0, 0.0)
+                    ));
+                }
+                let voice = if partials.len() == 1 {
+                    partials[0].clone()
+                } else {
+                    format!("mix({})", partials.join(", "))
+                };
+                let ev_dec = (ev.dur_ms * tail_scale).clamp(45.0, 1400.0).round();
+                let ev_atk = (atk_ms * 0.4).clamp(4.0, 45.0).round();
+                let shaped = format!(
+                    "({voice}) |> env(attack={:.0}ms, decay={:.0}ms, sustain=0.05, release=60ms) |> gain({:.1}dB)",
+                    ev_atk,
+                    ev_dec,
+                    ev.rel_db.clamp(-22.0, 0.0)
+                );
+                if ev.time_ms <= 8.0 {
+                    body.push_str(&format!("let {en} = {shaped}\n"));
+                } else {
+                    body.push_str(&format!(
+                        "let {en} = at({:.0}ms, {shaped})\n",
+                        ev.time_ms
+                    ));
+                }
+                event_names.push(en);
+            }
+            body.push_str(&format!(
+                "mix({})\n  |> lpf(cutoff)\n  |> reverb(room=0.45, damp=0.45, mix=space)\n  |> normalize({:.1}LUFS)\n  |> limit(-1.5dB)\n",
+                event_names.join(", "),
+                lufs
+            ));
+            body
+        }
         Archetype::TonalSine => {
             let sustain = (g[2] * 0.85).clamp(0.0, 0.85);
             format!(
-                "{header}param pitch = {:.1}Hz (40Hz..4000Hz)\nparam cutoff = {:.0}Hz (150Hz..14000Hz)\nparam space = {:.2} (0..0.7)\n\nsine(pitch)\n  |> env(attack={:.0}ms, decay={:.0}ms, sustain={:.2}, release={:.0}ms)\n  |> lpf(cutoff)\n  |> reverb(room=0.45, damp=0.45, mix=space)\n  |> normalize({:.1}LUFS)\n  |> limit(-1dB)\n",
+                "{header}param pitch = {:.1}Hz (40Hz..4000Hz)\nparam cutoff = {:.0}Hz (150Hz..12000Hz)\nparam space = {:.2} (0..0.6)\n\nsine(pitch)\n  |> env(attack={:.0}ms, decay={:.0}ms, sustain={:.2}, release={:.0}ms)\n  |> lpf(cutoff)\n  |> reverb(room=0.45, damp=0.45, mix=space)\n  |> normalize({:.1}LUFS)\n  |> limit(-1.5dB)\n",
                 f_main, cutoff, rev_mix, atk_ms, dec_ms, sustain, rel_ms, lufs
             )
         }
         Archetype::TonalSaw => {
             let sustain = (g[2] * 0.85).clamp(0.0, 0.85);
-            let cut_end = (cutoff * (0.35 + g[2] * 0.65)).max(120.0);
+            let cut_end = (cutoff * (0.35 + g[2] * 0.65)).max(150.0);
             format!(
-                "{header}param pitch = {:.1}Hz (40Hz..3000Hz)\nparam cutoff = {:.0}Hz (150Hz..14000Hz)\nparam space = {:.2} (0..0.7)\n\nsaw(pitch)\n  |> ladder(cutoff=ramp(cutoff, {:.0}Hz, curve=exp), res=0.25)\n  |> env(attack={:.0}ms, decay={:.0}ms, sustain={:.2}, release={:.0}ms)\n  |> reverb(room=0.45, damp=0.45, mix=space)\n  |> normalize({:.1}LUFS)\n  |> limit(-1dB)\n",
+                "{header}param pitch = {:.1}Hz (40Hz..3000Hz)\nparam cutoff = {:.0}Hz (150Hz..12000Hz)\nparam space = {:.2} (0..0.6)\n\nsaw(pitch)\n  |> ladder(cutoff=ramp(cutoff, {:.0}Hz, curve=exp), res=0.22)\n  |> env(attack={:.0}ms, decay={:.0}ms, sustain={:.2}, release={:.0}ms)\n  |> reverb(room=0.45, damp=0.45, mix=space)\n  |> normalize({:.1}LUFS)\n  |> limit(-1.5dB)\n",
                 f_main, cutoff, rev_mix, cut_end, atk_ms, dec_ms, sustain, rel_ms, lufs
             )
         }
         Archetype::ChirpSweep => {
-            let f_start = lerp_log(g[0], 45.0, 4800.0);
-            let f_end = lerp_log(g[1], 35.0, 4800.0);
-            let cut = lerp_log(g[2], 200.0, 14000.0);
+            let f_start = lerp_log(g[0], 45.0, 4200.0);
+            let f_end = lerp_log(g[1], 35.0, 4200.0);
+            let cut = lerp_log(g[2], 200.0, 10000.0);
             format!(
-                "{header}param start_hz = {:.1}Hz (45Hz..4800Hz)\nparam end_hz = {:.1}Hz (35Hz..4800Hz)\nparam cutoff = {:.0}Hz (200Hz..14000Hz)\nparam space = {:.2} (0..0.7)\n\nchirp(start_hz, end_hz, curve=exp)\n  |> lpf(cutoff)\n  |> env(attack={:.0}ms, decay={:.0}ms, sustain=0.05, release={:.0}ms)\n  |> reverb(room=0.38, damp=0.5, mix=space)\n  |> normalize({:.1}LUFS)\n  |> limit(-1dB)\n",
+                "{header}param start_hz = {:.1}Hz (45Hz..4200Hz)\nparam end_hz = {:.1}Hz (35Hz..4200Hz)\nparam cutoff = {:.0}Hz (200Hz..10000Hz)\nparam space = {:.2} (0..0.6)\n\nchirp(start_hz, end_hz, curve=exp)\n  |> lpf(cutoff)\n  |> env(attack={:.0}ms, decay={:.0}ms, sustain=0.05, release={:.0}ms)\n  |> reverb(room=0.38, damp=0.5, mix=space)\n  |> normalize({:.1}LUFS)\n  |> limit(-1.5dB)\n",
                 f_start, f_end, cut, rev_mix, atk_ms, dec_ms, rel_ms, lufs
             )
         }
         Archetype::KickImpact => {
             let end_hz = lerp_log(g[0], 34.0, 120.0);
             let start_hz = lerp_log(g[1], 80.0, 420.0).max(end_hz + 25.0);
-            let cut = lerp_log(g[2], 300.0, 9000.0);
+            let cut = lerp_log(g[2], 280.0, 5000.0);
             let punch = (0.35 + g[3] * 0.65).clamp(0.3, 1.0);
             let k_dec = (60.0 + g[4] * (dur * 850.0)).round().clamp(50.0, 900.0);
-            let noise_db = -26.0 + g[5] * 20.0;
+            let noise_db = -28.0 + g[5] * 14.0;
             format!(
-                "{header}param punch_hz = {:.0}Hz (80Hz..420Hz)\nparam sub_hz = {:.0}Hz (34Hz..120Hz)\nparam punch = {:.2} (0.2..1.0)\nparam cutoff = {:.0}Hz (300Hz..9000Hz)\n\nlet body = kick(freq=punch_hz, end=sub_hz, decay={:.0}ms, punch=punch)\nlet click = noise(pink) |> lpf(cutoff) |> env(attack=1ms, decay=35ms, sustain=0.0) |> gain({:.1}dB)\nmix(body, click)\n  |> normalize({:.1}LUFS)\n  |> limit(-1dB)\n",
+                "{header}param punch_hz = {:.0}Hz (80Hz..420Hz)\nparam sub_hz = {:.0}Hz (34Hz..120Hz)\nparam punch = {:.2} (0.2..1.0)\nparam cutoff = {:.0}Hz (280Hz..5000Hz)\n\nlet body = kick(freq=punch_hz, end=sub_hz, decay={:.0}ms, punch=punch)\nlet click = noise(pink) |> lpf(cutoff) |> env(attack=1ms, decay=35ms, sustain=0.0) |> gain({:.1}dB)\nmix(body, click)\n  |> normalize({:.1}LUFS)\n  |> limit(-1.5dB)\n",
                 start_hz, end_hz, punch, cut, k_dec, noise_db, lufs
             )
         }
@@ -365,74 +464,39 @@ fn emit_sona_code(arch: Archetype, g: &[f64; 6], f: &ExtractedFeatures, label: &
                 Archetype::ModalGlass => "glass",
                 _ => "metal",
             };
-            let strike = (0.25 + g[2] * 0.72).clamp(0.2, 0.98);
+            let strike = (0.25 + g[2] * 0.72).clamp(0.2, 0.95);
             let m_dec = (40.0 + g[4] * (dur * 900.0)).round().clamp(40.0, 3000.0);
             format!(
-                "{header}param pitch = {:.1}Hz (80Hz..3600Hz)\nparam cutoff = {:.0}Hz (300Hz..14000Hz)\nparam strike = {:.2} (0.1..1.0)\nparam space = {:.2} (0..0.7)\n\nmodal(pitch, material={mat}, decay={:.0}ms, strike=strike)\n  |> lpf(cutoff)\n  |> reverb(room=0.42, damp=0.45, mix=space)\n  |> normalize({:.1}LUFS)\n  |> limit(-1dB)\n",
+                "{header}param pitch = {:.1}Hz (80Hz..3600Hz)\nparam cutoff = {:.0}Hz (300Hz..12000Hz)\nparam strike = {:.2} (0.1..1.0)\nparam space = {:.2} (0..0.6)\n\nmodal(pitch, material={mat}, decay={:.0}ms, strike=strike)\n  |> lpf(cutoff)\n  |> reverb(room=0.42, damp=0.45, mix=space)\n  |> normalize({:.1}LUFS)\n  |> limit(-1.5dB)\n",
                 f_main, cutoff, strike, rev_mix, m_dec, lufs
             )
         }
         Archetype::BellChime => {
             let b_dec = (80.0 + g[4] * (dur * 920.0)).round().clamp(60.0, 3000.0);
             format!(
-                "{header}param pitch = {:.1}Hz (120Hz..4400Hz)\nparam cutoff = {:.0}Hz (400Hz..14000Hz)\nparam space = {:.2} (0..0.7)\n\nbell(pitch, decay={:.0}ms)\n  |> lpf(cutoff)\n  |> reverb(room=0.5, damp=0.4, mix=space)\n  |> normalize({:.1}LUFS)\n  |> limit(-1dB)\n",
+                "{header}param pitch = {:.1}Hz (120Hz..4400Hz)\nparam cutoff = {:.0}Hz (400Hz..12000Hz)\nparam space = {:.2} (0..0.6)\n\nbell(pitch, decay={:.0}ms)\n  |> lpf(cutoff)\n  |> reverb(room=0.5, damp=0.4, mix=space)\n  |> normalize({:.1}LUFS)\n  |> limit(-1.5dB)\n",
                 f_main, cutoff, rev_mix, b_dec, lufs
             )
         }
         Archetype::FmPluck => {
             let ratio = 1.0 + (g[2] * 4.0).round() * 0.5;
-            let index = 0.8 + g[3] * 6.0;
+            let index = 0.6 + g[3] * 4.5;
             let fm_dec = (50.0 + g[4] * (dur * 850.0)).round().clamp(40.0, 2500.0);
             format!(
-                "{header}param pitch = {:.1}Hz (60Hz..3500Hz)\nparam cutoff = {:.0}Hz (300Hz..14000Hz)\nparam index = {:.2} (0.5..8.0)\nparam space = {:.2} (0..0.7)\n\nfm(pitch, ratio={:.1}, index=index, decay={:.0}ms)\n  |> lpf(cutoff)\n  |> env(attack=2ms, decay={:.0}ms, sustain=0.05, release={:.0}ms)\n  |> reverb(room=0.45, damp=0.45, mix=space)\n  |> normalize({:.1}LUFS)\n  |> limit(-1dB)\n",
+                "{header}param pitch = {:.1}Hz (60Hz..3500Hz)\nparam cutoff = {:.0}Hz (300Hz..12000Hz)\nparam index = {:.2} (0.5..6.0)\nparam space = {:.2} (0..0.6)\n\nfm(pitch, ratio={:.1}, index=index, decay={:.0}ms)\n  |> lpf(cutoff)\n  |> env(attack=2ms, decay={:.0}ms, sustain=0.05, release={:.0}ms)\n  |> reverb(room=0.45, damp=0.45, mix=space)\n  |> normalize({:.1}LUFS)\n  |> limit(-1.5dB)\n",
                 f_main, cutoff, index, rev_mix, ratio, fm_dec, dec_ms, rel_ms, lufs
             )
         }
         Archetype::NoiseShaped => {
-            let c0 = lerp_log(g[0], 180.0, 12000.0);
-            let c1 = lerp_log(g[1], 180.0, 12000.0);
-            let q = 0.7 + g[2] * 3.5;
-            let color = if f.centroid_hz < 900.0 {
-                "brown"
-            } else if f.centroid_hz < 2800.0 {
-                "pink"
-            } else {
-                "white"
-            };
+            // Soft pink/brown noise only + gentle lowpass ceiling so it never sounds like harsh static
+            let c0 = lerp_log(g[0], 180.0, 5200.0);
+            let c1 = lerp_log(g[1], 180.0, 5200.0);
+            let q = 0.8 + g[2] * 2.2;
+            let color = if f.centroid_hz < 1000.0 { "brown" } else { "pink" };
             format!(
-                "{header}param cutoff_start = {:.0}Hz (180Hz..12000Hz)\nparam cutoff_end = {:.0}Hz (180Hz..12000Hz)\nparam resonance = {:.2} (0.5..5.0)\nparam space = {:.2} (0..0.7)\n\nnoise({color})\n  |> bpf(cutoff=ramp(cutoff_start, cutoff_end, curve=exp), q=resonance)\n  |> env(attack={:.0}ms, decay={:.0}ms, sustain=0.1, release={:.0}ms)\n  |> reverb(room=0.45, damp=0.5, mix=space)\n  |> normalize({:.1}LUFS)\n  |> limit(-1dB)\n",
-                c0, c1, q, rev_mix, atk_ms, dec_ms, rel_ms, lufs
+                "{header}param cutoff_start = {:.0}Hz (180Hz..5200Hz)\nparam cutoff_end = {:.0}Hz (180Hz..5200Hz)\nparam resonance = {:.2} (0.6..3.5)\nparam space = {:.2} (0..0.6)\n\nnoise({color})\n  |> bpf(cutoff=ramp(cutoff_start, cutoff_end, curve=exp), q=resonance)\n  |> lpf(6500Hz)\n  |> env(attack={:.0}ms, decay={:.0}ms, sustain=0.08, release={:.0}ms)\n  |> reverb(room=0.45, damp=0.55, mix=space)\n  |> normalize({:.1}LUFS)\n  |> limit(-1.5dB)\n",
+                c0, c1, q, rev_mix, atk_ms, dec_ms, rel_ms, lufs.min(-18.0)
             )
-        }
-        Archetype::MultiChime => {
-            let pitch_scale = 0.75 + g[0] * 0.5;
-            let note_dec = (80.0 + g[4] * 480.0).round();
-            let mut body = format!(
-                "{header}param tune = {:.3} (0.5..2.0)\nparam cutoff = {:.0}Hz (400Hz..14000Hz)\nparam space = {:.2} (0..0.7)\n\n",
-                pitch_scale, cutoff, rev_mix
-            );
-            let mut names = Vec::new();
-            for (idx, &(t_ms, hz)) in f.events.iter().take(6).enumerate() {
-                let n = format!("n{}", idx + 1);
-                if t_ms <= 8.0 {
-                    body.push_str(&format!(
-                        "let {n} = bell({:.1}Hz * tune, decay={:.0}ms)\n",
-                        hz, note_dec
-                    ));
-                } else {
-                    body.push_str(&format!(
-                        "let {n} = at({:.0}ms, bell({:.1}Hz * tune, decay={:.0}ms))\n",
-                        t_ms, hz, note_dec
-                    ));
-                }
-                names.push(n);
-            }
-            body.push_str(&format!(
-                "mix({})\n  |> lpf(cutoff)\n  |> reverb(room=0.45, damp=0.45, mix=space)\n  |> normalize({:.1}LUFS)\n  |> limit(-1dB)\n",
-                names.join(", "),
-                lufs
-            ));
-            body
         }
     }
 }
@@ -442,17 +506,21 @@ fn extract_features(buf: &AudioBuffer, report: &analysis::AcousticReport) -> Ext
     let sr = buf.sample_rate as f64;
     let n = mono.len();
 
-    // Trim trailing silence to get active duration (never below 0.06s)
     let mut last_active = n;
     for i in (0..n).rev() {
-        if mono[i].abs() > 0.0025 {
-            last_active = (i + (sr * 0.03) as usize).min(n);
+        if mono[i].abs() > 0.0005 {
+            last_active = (i + (sr * 0.04) as usize).min(n);
             break;
         }
     }
-    let duration_sec = (last_active as f64 / sr).clamp(0.06, 8.0);
+    let raw_dur = n as f64 / sr;
+    let duration_sec = if raw_dur <= 4.0 {
+        raw_dur.clamp(0.06, 4.0)
+    } else {
+        (last_active as f64 / sr).clamp(0.06, 8.0)
+    };
+    let flatness = analysis::spectral_flatness(buf);
 
-    // 5ms RMS envelope contour for attack / decay / sustain estimation
     let hop = ((sr * 0.005) as usize).max(16);
     let mut env = Vec::with_capacity(last_active / hop + 1);
     for chunk in mono[..last_active].chunks(hop) {
@@ -465,7 +533,7 @@ fn extract_features(buf: &AudioBuffer, report: &analysis::AcousticReport) -> Ext
         .iter()
         .enumerate()
         .fold((0usize, 0.0f64), |acc, (i, &v)| if v > acc.1 { (i, v) } else { acc });
-    let attack_ms = (peak_idx as f64 * 5.0).clamp(1.0, 400.0);
+    let attack_ms = (peak_idx as f64 * 5.0).clamp(2.0, 400.0);
 
     let thresh_decay = peak_val * 0.12;
     let mut decay_idx = env.len();
@@ -475,55 +543,193 @@ fn extract_features(buf: &AudioBuffer, report: &analysis::AcousticReport) -> Ext
             break;
         }
     }
-    let decay_ms = ((decay_idx.saturating_sub(peak_idx)) as f64 * 5.0).clamp(25.0, duration_sec * 1000.0);
-    let mid_idx = (peak_idx + (env.len().saturating_sub(peak_idx)) / 2).min(env.len().saturating_sub(1));
+    let decay_ms =
+        ((decay_idx.saturating_sub(peak_idx)) as f64 * 5.0).clamp(25.0, duration_sec * 1000.0);
+    let mid_idx =
+        (peak_idx + (env.len().saturating_sub(peak_idx)) / 2).min(env.len().saturating_sub(1));
     let sustain_ratio = if peak_val > 1e-6 {
         (env[mid_idx] / peak_val).clamp(0.0, 1.0)
     } else {
         0.1
     };
 
-    // Track F0 at start, middle, and late segment using FFT peak + harmonic autocorrelation
     let slice_len = ((sr * 0.09) as usize).max(512).min(last_active);
     let p_start = estimate_pitch(&mono[..slice_len], buf.sample_rate);
-    let mid_start = ((last_active as f64 * 0.30) as usize).min(last_active.saturating_sub(slice_len));
+    let mid_start =
+        ((last_active as f64 * 0.30) as usize).min(last_active.saturating_sub(slice_len));
     let p_mid = estimate_pitch(&mono[mid_start..mid_start + slice_len], buf.sample_rate);
-    let end_start = ((last_active as f64 * 0.65) as usize).min(last_active.saturating_sub(slice_len));
+    let end_start =
+        ((last_active as f64 * 0.65) as usize).min(last_active.saturating_sub(slice_len));
     let p_end = estimate_pitch(&mono[end_start..end_start + slice_len], buf.sample_rate);
 
-    let f0_start = p_start.0.clamp(38.0, 4500.0);
-    let f0_mid = p_mid.0.clamp(38.0, 4500.0);
-    let f0_end = p_end.0.clamp(38.0, 4500.0);
-
-    // Extract per-onset frequencies when multiple distinct events exist
-    let mut events = Vec::new();
-    for &t_ms in report.onsets_ms.iter().take(6) {
-        let start = ((t_ms * 0.001 * sr) as usize).min(n.saturating_sub(1));
-        let end = (start + ((sr * 0.08) as usize).max(512)).min(n);
-        if end > start + 64 {
-            let (hz, _) = estimate_pitch(&mono[start..end], buf.sample_rate);
-            events.push((t_ms, hz.clamp(80.0, 4500.0)));
-        }
-    }
+    let global_peaks = extract_spectral_peaks(&mono[..last_active], buf.sample_rate, 6);
+    let timeline = extract_polyphonic_timeline(&mono[..last_active], buf.sample_rate, &report.onsets_ms);
 
     ExtractedFeatures {
         duration_sec,
         target_lufs: if report.integrated_lufs > -80.0 {
             report.integrated_lufs
         } else {
-            -14.0
+            -16.0
         },
-        f0_start,
-        f0_mid,
-        f0_end,
+        flatness,
+        f0_start: p_start.0.clamp(38.0, 4500.0),
+        f0_mid: p_mid.0.clamp(38.0, 4500.0),
+        f0_end: p_end.0.clamp(38.0, 4500.0),
         attack_ms,
         decay_ms,
         sustain_ratio,
         centroid_hz: report.spectral_centroid_hz.max(120.0),
         rolloff_hz: report.spectral_rolloff_hz.max(300.0),
         stereo_width: report.stereo_width,
-        events,
+        global_peaks,
+        timeline,
     }
+}
+
+/// Extract up to `max_peaks` well-separated prominent spectral peaks `(hz, rel_db)`.
+fn extract_spectral_peaks(samples: &[f32], sample_rate: u32, max_peaks: usize) -> Vec<(f64, f64)> {
+    if samples.len() < 128 {
+        return Vec::new();
+    }
+    let fft_n = 4096usize;
+    let bins = fft_n / 2 + 1;
+    let win = hann_window(fft_n);
+    let mut avg_mag = vec![0.0f64; bins];
+    let mut work = vec![Complex::default(); fft_n];
+    let hop = fft_n / 2;
+    let mut pos = 0usize;
+    let mut frames = 0usize;
+
+    loop {
+        for i in 0..fft_n {
+            let s = samples.get(pos + i).copied().unwrap_or(0.0) as f64;
+            work[i] = Complex::new(s * win[i], 0.0);
+        }
+        fft_in_place(&mut work);
+        for b in 0..bins {
+            avg_mag[b] += work[b].mag();
+        }
+        frames += 1;
+        if pos + fft_n >= samples.len() || frames >= 32 {
+            break;
+        }
+        pos += hop;
+    }
+    if frames == 0 {
+        return Vec::new();
+    }
+
+    let sr = sample_rate as f64;
+    let hz_per_bin = sr / fft_n as f64;
+    let min_b = ((55.0 / hz_per_bin).ceil() as usize).max(2);
+    let max_b = ((6500.0 / hz_per_bin).floor() as usize).min(bins - 2);
+
+    // Collect local maxima with parabolic interpolation
+    let mut candidates: Vec<(f64, f64)> = Vec::new();
+    for b in min_b..max_b {
+        let m = avg_mag[b];
+        if m > avg_mag[b - 1] && m >= avg_mag[b + 1] && m > 1e-6 {
+            let a = avg_mag[b - 1];
+            let c = avg_mag[b + 1];
+            let denom = a - 2.0 * m + c;
+            let delta = if denom.abs() > 1e-12 {
+                (0.5 * (a - c) / denom).clamp(-0.5, 0.5)
+            } else {
+                0.0
+            };
+            let hz = (b as f64 + delta) * hz_per_bin;
+            candidates.push((hz, m));
+        }
+    }
+    candidates.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+
+    let mut peaks: Vec<(f64, f64)> = Vec::new();
+    let max_m = candidates.first().map(|c| c.1).unwrap_or(1.0).max(1e-9);
+    for (hz, m) in candidates {
+        let rel_db = 20.0 * (m / max_m).max(1e-6).log10();
+        if rel_db < -22.0 {
+            break;
+        }
+        // Require at least ~1 semitone separation (ratio 1.06) to avoid muddy beating clusters
+        let too_close = peaks.iter().any(|&(phz, _)| {
+            let r = if hz > phz { hz / phz } else { phz / hz };
+            r < 1.06
+        });
+        if !too_close {
+            peaks.push((hz, rel_db));
+            if peaks.len() >= max_peaks {
+                break;
+            }
+        }
+    }
+    peaks
+}
+
+/// Segment audio into timed musical events (onset-driven or slice-driven) and transcribe each event's chord/notes.
+fn extract_polyphonic_timeline(
+    samples: &[f32],
+    sample_rate: u32,
+    onsets_ms: &[f64],
+) -> Vec<TimelineEvent> {
+    let sr = sample_rate as f64;
+    let total_ms = (samples.len() as f64 / sr) * 1000.0;
+    if total_ms < 120.0 {
+        return Vec::new();
+    }
+
+    // Build start times in ms: use detected onsets if >= 2, else 6 musical slices across active span
+    let mut starts_ms: Vec<f64> = if onsets_ms.len() >= 2 {
+        onsets_ms.iter().copied().take(8).collect()
+    } else {
+        let n_slices = ((total_ms / 180.0).round() as usize).clamp(3, 6);
+        (0..n_slices)
+            .map(|k| k as f64 * (total_ms / n_slices as f64))
+            .collect()
+    };
+    starts_ms.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+
+    let mut raw_events: Vec<(f64, f64, f64, Vec<(f64, f64)>)> = Vec::new();
+    let mut max_rms = 1e-9f64;
+
+    for idx in 0..starts_ms.len() {
+        let t0 = starts_ms[idx];
+        let t1 = starts_ms
+            .get(idx + 1)
+            .copied()
+            .unwrap_or(total_ms)
+            .min(total_ms);
+        let s0 = ((t0 * 0.001 * sr) as usize).min(samples.len().saturating_sub(1));
+        let s1 = ((t1 * 0.001 * sr) as usize)
+            .max(s0 + ((sr * 0.08) as usize))
+            .min(samples.len());
+        if s1 <= s0 + 128 {
+            continue;
+        }
+        let seg = &samples[s0..s1];
+        let rms = (seg.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>() / seg.len() as f64)
+            .sqrt();
+        if rms < 0.008 {
+            continue;
+        }
+        if rms > max_rms {
+            max_rms = rms;
+        }
+        let peaks = extract_spectral_peaks(seg, sample_rate, 3);
+        if !peaks.is_empty() {
+            raw_events.push((t0, (t1 - t0).max(80.0), rms, peaks));
+        }
+    }
+
+    raw_events
+        .into_iter()
+        .map(|(t0, dur, rms, peaks)| TimelineEvent {
+            time_ms: t0,
+            dur_ms: dur,
+            rel_db: 20.0 * (rms / max_rms).max(1e-4).log10(),
+            peaks,
+        })
+        .collect()
 }
 
 /// Hybrid autocorrelation + FFT peak fundamental frequency estimator -> (hz, confidence 0..1).
@@ -533,7 +739,6 @@ fn estimate_pitch(samples: &[f32], sample_rate: u32) -> (f64, f64) {
     }
     let sr = sample_rate as f64;
 
-    // 1. FFT peak (excels for high frequencies > 500 Hz, bells, UI chimes)
     let fft_n = 2048usize;
     let win = hann_window(fft_n);
     let mut buf = vec![Complex::default(); fft_n];
@@ -557,7 +762,6 @@ fn estimate_pitch(samples: &[f32], sample_rate: u32) -> (f64, f64) {
             best_bin = b;
         }
     }
-    // Parabolic interpolation around FFT peak
     let fft_hz = if best_bin > min_bin && best_bin < max_bin {
         let a = buf[best_bin - 1].mag();
         let b = buf[best_bin].mag();
@@ -573,7 +777,6 @@ fn estimate_pitch(samples: &[f32], sample_rate: u32) -> (f64, f64) {
         best_bin as f64 * hz_per_bin
     };
 
-    // 2. Normalized autocorrelation (excels for rich harmonic fundamentals 40..900 Hz like saw/bass/kick)
     let min_lag = (sr / 950.0).floor().max(8.0) as usize;
     let max_lag = (sr / 38.0).ceil().min((samples.len() / 2) as f64) as usize;
     let mut ac_best_lag = 0usize;
@@ -642,6 +845,3 @@ fn resample_linear(buf: &AudioBuffer, target_sr: u32) -> AudioBuffer {
         right,
     }
 }
-
-// Keep unused PI warning clear if refactored
-const _CHECK_PI: f64 = PI;
