@@ -63,8 +63,11 @@ sona render notify.sona --var start_hz=1400Hz --var space=0.45 -o custom.wav
 # Compare any two WAVs (perceptual spectral + envelope similarity + split-screen diff PNG + DSP hints)
 sona compare reference.wav candidate.wav --png diff.png --json
 
-# QA-gated asset pack build + zero-dep typed TypeScript Web Audio player & Godot 4 GDScript bindings
-sona pack ./examples -o ./dist-audio --ts ./src/audio.ts --gd ./audio_pack.gd --strict
+# QA-gated asset pack build + zero-dep TypeScript, Godot 4 GDScript & Unity C# bindings
+sona pack ./examples -o ./dist-audio --ts ./src/audio.ts --gd ./audio_pack.gd --cs ./SonaAudioPack.cs --strict
+
+# Live hot-reload asset watcher (recompiles modified .sona files & regenerates bindings on save)
+sona watch ./examples -o ./dist-audio --ts ./src/audio.ts --cs ./Assets/Scripts/SonaAudioPack.cs
 
 # Inspect any existing WAV file on disk
 sona inspect ./confirm.wav --png inspect.png --json
@@ -159,11 +162,11 @@ mix(root, fifth, tick)
 | Category | Primitives |
 |---|---|
 | **Oscillators & Noise** | `sine`, `saw` (PolyBLEP), `square`/`pulse` (DC-compensated PolyBLEP), `tri`, `noise(white\|pink\|brown)` |
-| **Physical & Synth Voices** | `modal` (physical resonator: `wood`/`glass`/`ceramic`/`metal`/`marimba`/`stone`), `pluck` (Karplus-Strong), `fm` (decaying phase-mod), `chirp` (exp/lin sweep), `bell`, `pad` (stereo chord supersaw) |
+| **Physical & Synth Voices** | `modal` (physical resonator: `wood`/`glass`/`ceramic`/`metal`/`marimba`/`stone`), `pluck` (Karplus-Strong), `fm` (decaying phase-mod), `chirp` (exp/lin sweep), `bell`, `pad` (stereo chord supersaw), `partials` (40-partial Spectral Modeling additive synth), `residual` (stochastic transient/breath noise) |
 | **Percussion & Foley** | `kick`, `snare`, `hat` (TR-808 6-osc metallic cluster) |
 | **Modulation Curves** | `ramp(start, end)`, `arc(start, peak, end, pos)`, `lfo(rate, min, max, shape)` — modulate filter cutoffs live |
-| **Sequencing & Composition** | `seq` (melody/chord step sequencer), `pattern` (velocity grid `X/x/o/g`), `mix`, `at`, `repeat`, `stereo`, ring-mod (`a * b`) |
-| **Filters & Dynamics** | `lpf`/`hpf`/`bpf`/`notch` (Zero-Delay-Feedback SVF), `ladder` (2× oversampled 4-pole Moog), `env` (ADSR), `fade`, `compress` (studio bus compressor), `seamless` (equal-power loop crossfade), `drive`, `bitcrush`, `normalize` (ITU-R BS.1770 LUFS & peak), `limit` (brickwall true-peak) |
+| **Sequencing & Composition** | `seq` (melody/chord step sequencer w/ `swing` & `humanize`), `pattern` (velocity grid `X/x/o/g` w/ `swing` & `humanize`), `mix`, `at`, `repeat`, `stereo`, ring-mod (`a * b`) |
+| **Filters & Dynamics** | `lpf`/`hpf`/`bpf`/`notch` (Zero-Delay-Feedback SVF), `ladder` (2× oversampled 4-pole Moog), `env` (ADSR), `fade`, `compress` (studio bus compressor), `sidechain`/`duck` (rhythmic envelope ducker), `seamless` (equal-power loop crossfade), `drive`, `bitcrush`, `normalize` (ITU-R BS.1770 LUFS & peak), `limit` (brickwall true-peak) |
 | **Space & Modulation** | `reverb` (4-ch Hadamard FDN stereo), `delay` (stereo/ping-pong), `chorus` (quadrature LFO), `tremolo`, `pan`, `width`, `reverse`, `trim`, `loop` |
 
 Run `sona docs` for the complete DSL reference.

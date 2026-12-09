@@ -876,6 +876,17 @@ fn eval_seq(ctx: &mut EvalContext, ea: &EvalArgs, span: Span) -> Result<Value, S
         Some((v, sp)) => ctx.to_num(v, *sp)?.0.clamp(0.1, 4.0),
         None => 1.2,
     };
+    let swing = match ea.get(4, &["swing"]) {
+        Some((v, sp)) => ctx.to_num(v, *sp)?.0.clamp(0.0, 0.45),
+        None => 0.0,
+    };
+    let humanize_sec = match ea.get(5, &["humanize", "jitter"]) {
+        Some((v, sp)) => {
+            let (n, u) = ctx.to_num(v, *sp)?;
+            ctx.to_seconds(n, u).clamp(0.0, 0.05)
+        }
+        None => 0.0,
+    };
 
     let tokens: Vec<&str> = notes_str.split_whitespace().collect();
     if tokens.is_empty() {
@@ -884,10 +895,12 @@ fn eval_seq(ctx: &mut EvalContext, ea: &EvalArgs, span: Span) -> Result<Value, S
     let sr = ctx.sample_rate;
     let step_frames = (step_sec * sr as f64).round() as usize;
     let note_frames = ((step_sec * gate * sr as f64).round() as usize).max(64);
+    let extra_groove = ((step_sec * swing + humanize_sec) * sr as f64).ceil() as usize;
     let total_frames = tokens
         .len()
         .saturating_mul(step_frames)
-        .saturating_add(note_frames);
+        .saturating_add(note_frames)
+        .saturating_add(extra_groove);
     if total_frames > MAX_BUFFER_FRAMES {
         return Err(format!(
             "Line {}, col {}: seq() exceeds maximum safe buffer length ({} frames)",
@@ -906,6 +919,22 @@ fn eval_seq(ctx: &mut EvalContext, ea: &EvalArgs, span: Span) -> Result<Value, S
                 span.line, span.col, tok
             )
         })?;
+        let swing_off = if idx % 2 == 1 {
+            (step_frames as f64 * swing).round() as isize
+        } else {
+            0
+        };
+        let hum_off = if humanize_sec > 0.0 {
+            (ctx.rng.next_bipolar() * humanize_sec * sr as f64).round() as isize
+        } else {
+            0
+        };
+        let vel_jitter = if humanize_sec > 0.0 {
+            (1.0 + ctx.rng.next_bipolar() * 0.08) as f32
+        } else {
+            1.0
+        };
+        let pos = ((idx * step_frames) as isize + swing_off + hum_off).max(0) as usize;
         let gain = 0.7 / (freqs.len() as f64).sqrt();
         for f in freqs {
             let mut voice = match synth.as_str() {
@@ -937,16 +966,16 @@ fn eval_seq(ctx: &mut EvalContext, ea: &EvalArgs, span: Span) -> Result<Value, S
                     b
                 }
             };
-            voice.scale(gain as f32);
-            out.mix_at(&voice, idx * step_frames, 1.0);
+            voice.scale(gain as f32 * vel_jitter);
+            out.mix_at(&voice, pos, 1.0);
         }
     }
 
     Ok(Value::Audio(out))
 }
 
-/// Step-trigger pattern sequencer: `pattern("x...x..x..x.x...", kick(), step=0.25b)`
-fn eval_pattern(ctx: &EvalContext, ea: &EvalArgs, span: Span) -> Result<Value, String> {
+/// Step-trigger pattern sequencer: `pattern("x...x..x..x.x...", kick(), step=0.25b, swing=0.15, humanize=8ms)`
+fn eval_pattern(ctx: &mut EvalContext, ea: &EvalArgs, span: Span) -> Result<Value, String> {
     let steps = match ea.get(0, &["steps", "pattern", "grid"]) {
         Some((Value::String(s), _)) => s.clone(),
         _ => {
@@ -974,14 +1003,27 @@ fn eval_pattern(ctx: &EvalContext, ea: &EvalArgs, span: Span) -> Result<Value, S
         }
         None => (60.0 / ctx.bpm) * 0.25, // 16th note default
     };
+    let swing = match ea.get(3, &["swing"]) {
+        Some((v, sp)) => ctx.to_num(v, *sp)?.0.clamp(0.0, 0.45),
+        None => 0.0,
+    };
+    let humanize_sec = match ea.get(4, &["humanize", "jitter"]) {
+        Some((v, sp)) => {
+            let (n, u) = ctx.to_num(v, *sp)?;
+            ctx.to_seconds(n, u).clamp(0.0, 0.05)
+        }
+        None => 0.0,
+    };
 
     let chars: Vec<char> = steps.chars().filter(|c| !c.is_whitespace() && *c != '|').collect();
     let sr = ctx.sample_rate;
     let step_frames = (step_sec * sr as f64).round() as usize;
+    let extra_groove = ((step_sec * swing + humanize_sec) * sr as f64).ceil() as usize;
     let total = chars
         .len()
         .saturating_mul(step_frames)
-        .saturating_add(sound.len());
+        .saturating_add(sound.len())
+        .saturating_add(extra_groove);
     if total > MAX_BUFFER_FRAMES {
         return Err(format!(
             "Line {}, col {}: pattern() exceeds maximum safe buffer length ({} frames)",
@@ -991,14 +1033,30 @@ fn eval_pattern(ctx: &EvalContext, ea: &EvalArgs, span: Span) -> Result<Value, S
     let mut out = AudioBuffer::silence(sr, total);
 
     for (i, ch) in chars.iter().enumerate() {
-        let vel = match ch {
+        let base_vel = match ch {
             'X' => 1.0f32,
             'x' => 0.85,
             'o' => 0.55,
             'g' => 0.3, // ghost note!
             _ => continue,
         };
-        out.mix_at(&sound, i * step_frames, vel);
+        let swing_off = if i % 2 == 1 {
+            (step_frames as f64 * swing).round() as isize
+        } else {
+            0
+        };
+        let hum_off = if humanize_sec > 0.0 {
+            (ctx.rng.next_bipolar() * humanize_sec * sr as f64).round() as isize
+        } else {
+            0
+        };
+        let vel = if humanize_sec > 0.0 {
+            (base_vel * (1.0 + ctx.rng.next_bipolar() * 0.1) as f32).clamp(0.1, 1.0)
+        } else {
+            base_vel
+        };
+        let pos = ((i * step_frames) as isize + swing_off + hum_off).max(0) as usize;
+        out.mix_at(&sound, pos, vel);
     }
     Ok(Value::Audio(out))
 }
@@ -1146,6 +1204,39 @@ fn eval_stage(
                 None => 2.0,
             };
             effects::compress(&mut buf, thresh, ratio, attack, release, makeup);
+            Ok(buf)
+        }
+        "sidechain" | "duck" => {
+            let (trig_v, trig_sp) = ea.get(0, &["trigger", "key", "sidechain"]).ok_or_else(|| {
+                format!(
+                    "Line {}, col {}: sidechain(trigger, threshold=-18dB, ratio=6, release=120ms) requires a trigger audio signal",
+                    span.line, span.col
+                )
+            })?;
+            let trigger = ctx.to_audio(trig_v.clone(), *trig_sp)?;
+            let thresh = match ea.get(1, &["threshold", "thresh"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => -18.0,
+            };
+            let ratio = match ea.get(2, &["ratio", "depth"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 6.0,
+            };
+            let release = match ea.get(3, &["release", "r"]) {
+                Some((v, sp)) => {
+                    let (n, u) = ctx.to_num(v, *sp)?;
+                    ctx.to_seconds(n, u)
+                }
+                None => 0.12,
+            };
+            let attack = match ea.get(4, &["attack", "a"]) {
+                Some((v, sp)) => {
+                    let (n, u) = ctx.to_num(v, *sp)?;
+                    ctx.to_seconds(n, u)
+                }
+                None => 0.003,
+            };
+            effects::sidechain(&mut buf, &trigger, thresh, ratio, attack, release);
             Ok(buf)
         }
         "seamless" => {

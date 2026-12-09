@@ -42,6 +42,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "check" => cmd_check(&args[1..]),
         "batch" => cmd_batch(&args[1..]),
         "pack" => cmd_pack(&args[1..]),
+        "watch" => cmd_watch(&args[1..]),
         "mcp" => mcp::run_stdio(),
         "studio" => cmd_studio(&args[1..]),
         "docs" | "reference" => {
@@ -708,13 +709,14 @@ fn cmd_mutate(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_pack(args: &[String]) -> Result<(), String> {
+fn parse_pack_options(args: &[String]) -> Result<PackOptions, String> {
     let mut in_dir: Option<String> = None;
     let mut out_dir = "dist-audio".to_string();
     let mut with_png = false;
     let mut strict = false;
     let mut ts_out: Option<PathBuf> = None;
     let mut gd_out: Option<PathBuf> = None;
+    let mut cs_out: Option<PathBuf> = None;
     let mut base_url = "/audio".to_string();
     let mut sample_rate: Option<u32> = None;
 
@@ -733,6 +735,10 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
                 i += 1;
                 gd_out = Some(PathBuf::from(args.get(i).ok_or("Missing argument for --gd")?));
             }
+            "--cs" => {
+                i += 1;
+                cs_out = Some(PathBuf::from(args.get(i).ok_or("Missing argument for --cs")?));
+            }
             "--base-url" => {
                 i += 1;
                 base_url = args.get(i).ok_or("Missing argument for --base-url")?.clone();
@@ -745,7 +751,7 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
             "--png" => with_png = true,
             "--strict" => strict = true,
             flag if flag.starts_with('-') => {
-                return Err(format!("Unknown flag '{}' in pack", flag));
+                return Err(format!("Unknown flag '{}' in pack/watch", flag));
             }
             pos => in_dir = Some(pos.to_string()),
         }
@@ -753,20 +759,24 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
     }
 
     let src_dir = in_dir.ok_or(
-        "Usage: sona pack <input_dir> -o <output_dir> [--ts audio.ts] [--gd audio.gd] [--base-url /audio] [--png] [--strict]",
+        "Usage: sona pack|watch <input_dir> -o <output_dir> [--ts audio.ts] [--gd audio.gd] [--cs AudioPack.cs] [--base-url /audio] [--png] [--strict]",
     )?;
 
-    let opts = PackOptions {
+    Ok(PackOptions {
         input_dir: PathBuf::from(src_dir),
         out_dir: PathBuf::from(&out_dir),
         with_png,
         strict,
-        ts_out: ts_out.clone(),
-        gd_out: gd_out.clone(),
+        ts_out,
+        gd_out,
+        cs_out,
         base_url,
         sample_rate,
-    };
+    })
+}
 
+fn cmd_pack(args: &[String]) -> Result<(), String> {
+    let opts = parse_pack_options(args)?;
     let summary = pack::build_pack(&opts)?;
     for a in &summary.assets {
         println!(
@@ -786,15 +796,63 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
         summary.warned,
         summary.failed,
         summary.elapsed_ms,
-        out_dir
+        opts.out_dir.display()
     );
-    if let Some(p) = ts_out {
+    if let Some(p) = opts.ts_out {
         println!("TypeScript player written to {}", p.display());
     }
-    if let Some(p) = gd_out {
+    if let Some(p) = opts.gd_out {
         println!("GDScript helper written to {}", p.display());
     }
+    if let Some(p) = opts.cs_out {
+        println!("Unity C# helper written to {}", p.display());
+    }
     Ok(())
+}
+
+fn cmd_watch(args: &[String]) -> Result<(), String> {
+    let opts = parse_pack_options(args)?;
+    println!(
+        "sona watch: monitoring '{}' -> '{}' (Ctrl+C to stop)",
+        opts.input_dir.display(),
+        opts.out_dir.display()
+    );
+
+    let snapshot = |dir: &Path| -> Vec<(PathBuf, std::time::SystemTime, u64)> {
+        let mut out = Vec::new();
+        if let Ok(rd) = fs::read_dir(dir) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.extension().and_then(|s| s.to_str()) == Some("sona") {
+                    if let Ok(m) = e.metadata() {
+                        let t = m.modified().unwrap_or(std::time::UNIX_EPOCH);
+                        out.push((p, t, m.len()));
+                    }
+                }
+            }
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    };
+
+    let mut prev = Vec::new();
+    loop {
+        let cur = snapshot(&opts.input_dir);
+        if cur != prev {
+            match pack::build_pack(&opts) {
+                Ok(s) => println!(
+                    "[watch] Rebuilt {} asset(s) ({} pass, {} warn) in {:.1}ms",
+                    s.assets.len(),
+                    s.passed,
+                    s.warned,
+                    s.elapsed_ms
+                ),
+                Err(e) => eprintln!("[watch] Build error: {}", e),
+            }
+            prev = cur;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(350));
+    }
 }
 
 fn cmd_studio(args: &[String]) -> Result<(), String> {
@@ -832,7 +890,8 @@ USAGE:
   sona presets [NAME | --json]
   sona check <file.sona>
   sona batch <dir> -o <out_dir> [--png]
-  sona pack <dir> -o <out_dir> [--ts audio.ts] [--gd audio.gd] [--base-url /audio] [--png] [--strict]
+  sona pack <dir> -o <out_dir> [--ts audio.ts] [--gd audio.gd] [--cs AudioPack.cs] [--base-url /audio] [--png] [--strict]
+  sona watch <dir> -o <out_dir> [--ts audio.ts] [--gd audio.gd] [--cs AudioPack.cs] [--png] [--strict]
   sona studio [--port 4410] [--host 127.0.0.1]
   sona mcp
   sona docs

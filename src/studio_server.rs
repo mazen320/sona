@@ -11,6 +11,7 @@ use crate::dsl::{self, RenderOptions};
 use crate::json::{self, Json, base64_encode};
 use crate::png;
 use crate::presets::PRESETS;
+use crate::reverse::{self, ReverseMode, ReverseOptions};
 use crate::wav::{self, WavFormat};
 
 const STUDIO_HTML: &str = include_str!("../studio/index.html");
@@ -67,12 +68,14 @@ fn handle_connection(mut stream: TcpStream) -> Result<(), String> {
         }
     }
 
-    let mut body = vec![0u8; content_length.min(2 * 1024 * 1024)];
+    let mut body = vec![0u8; content_length.min(16 * 1024 * 1024)];
     if !body.is_empty() {
         stream.read_exact(&mut body).map_err(|e| e.to_string())?;
     }
 
-    match (method, path) {
+    let (route, query) = path.split_once('?').unwrap_or((path, ""));
+
+    match (method, route) {
         ("GET", "/") | ("GET", "/index.html") => {
             write_response(&mut stream, "200 OK", "text/html; charset=utf-8", STUDIO_HTML.as_bytes())
         }
@@ -104,6 +107,7 @@ fn handle_connection(mut stream: TcpStream) -> Result<(), String> {
             write_response(&mut stream, "200 OK", "application/json", payload.as_bytes())
         }
         ("POST", "/api/render") => handle_api_render(&mut stream, &body),
+        ("POST", "/api/reverse") => handle_api_reverse(&mut stream, &body, query),
         ("OPTIONS", _) => write_response(&mut stream, "204 No Content", "text/plain", b""),
         _ => write_response(&mut stream, "404 Not Found", "text/plain", b"Not Found"),
     }
@@ -141,13 +145,41 @@ fn handle_api_render(stream: &mut TcpStream, body: &[u8]) -> Result<(), String> 
         .get("title")
         .and_then(|v| v.as_str())
         .unwrap_or("STUDIO PATCH");
+    let mut vars = Vec::new();
+    if let Some(Json::Object(entries)) = req.get("vars") {
+        for (k, v) in entries {
+            if let Some(s) = v.as_str() {
+                vars.push((k.clone(), s.to_string()));
+            } else if let Some(n) = v.as_f64() {
+                vars.push((k.clone(), format!("{}", n)));
+            }
+        }
+    }
+
     let opts = RenderOptions {
         sample_rate_override: req
             .get("sample_rate")
             .and_then(|v| v.as_u64())
             .map(|v| v as u32),
         seed_override: req.get("seed").and_then(|v| v.as_u64()),
-        vars: Vec::new(),
+        vars,
+    };
+
+    let params_json = match dsl::extract_params(code) {
+        Ok(ps) => Json::Array(
+            ps.into_iter()
+                .map(|p| {
+                    Json::obj([
+                        ("name", Json::str(p.name)),
+                        ("default", Json::num(p.default_value)),
+                        ("unit", Json::str(dsl::unit_suffix(p.unit))),
+                        ("min", p.min.map(Json::num).unwrap_or(Json::Null)),
+                        ("max", p.max.map(Json::num).unwrap_or(Json::Null)),
+                    ])
+                })
+                .collect(),
+        ),
+        Err(_) => Json::Array(Vec::new()),
     };
 
     let t0 = Instant::now();
@@ -194,9 +226,77 @@ fn handle_api_render(stream: &mut TcpStream, body: &[u8]) -> Result<(), String> 
         ("png_base64", Json::str(base64_encode(&png_bytes))),
         ("peaks_l", Json::Array(peaks_l)),
         ("peaks_r", Json::Array(peaks_r)),
+        ("params", params_json),
         ("analysis", report.to_json()),
     ]);
 
+    write_response(
+        stream,
+        "200 OK",
+        "application/json",
+        resp.to_compact_string().as_bytes(),
+    )
+}
+
+fn handle_api_reverse(stream: &mut TcpStream, body: &[u8], query: &str) -> Result<(), String> {
+    let mode = if query.contains("mode=synth") {
+        ReverseMode::Synth
+    } else {
+        ReverseMode::HiFi
+    };
+    let reference = match wav::decode_wav(body) {
+        Ok(b) => b,
+        Err(e) => {
+            let err = Json::obj([("error", Json::str(format!("WAV decode error: {}", e)))]);
+            return write_response(
+                stream,
+                "400 Bad Request",
+                "application/json",
+                err.to_compact_string().as_bytes(),
+            );
+        }
+    };
+    let t0 = Instant::now();
+    let res = match reverse::reverse_audio(
+        &reference,
+        &ReverseOptions {
+            mode,
+            max_iters: 48,
+            label: "studio-upload.wav".to_string(),
+        },
+    ) {
+        Ok(r) => r,
+        Err(e) => {
+            let err = Json::obj([("error", Json::str(e))]);
+            return write_response(
+                stream,
+                "422 Unprocessable Entity",
+                "application/json",
+                err.to_compact_string().as_bytes(),
+            );
+        }
+    };
+    let reverse_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let badge = format!("{}X COMP", res.compression_ratio.round() as u64);
+    let diff_png = png::render_compare_png(
+        &reference,
+        &res.reconstructed,
+        &res.comparison,
+        &format!("UPLOADED WAV -> {}", res.archetype),
+        Some(&badge),
+    );
+    let resp = Json::obj([
+        ("ok", Json::Bool(true)),
+        ("archetype", Json::str(&res.archetype)),
+        ("code", Json::str(&res.code)),
+        ("reverse_ms", Json::num((reverse_ms * 100.0).round() / 100.0)),
+        (
+            "compression_ratio",
+            Json::num((res.compression_ratio * 10.0).round() / 10.0),
+        ),
+        ("diff_png_base64", Json::str(base64_encode(&diff_png))),
+        ("comparison", res.comparison.to_json()),
+    ]);
     write_response(
         stream,
         "200 OK",

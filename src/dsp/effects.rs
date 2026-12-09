@@ -443,6 +443,44 @@ pub fn tremolo(buf: &mut AudioBuffer, rate_hz: f64, depth: f64) {
     }
 }
 
+/// Envelope-follower sidechain ducker: ducks `buf` whenever `trigger` exceeds `threshold_db`.
+/// Ideal for pumping EDM pads/bass beneath kicks or ducking ambience beneath SFX/dialogue.
+pub fn sidechain(
+    buf: &mut AudioBuffer,
+    trigger: &AudioBuffer,
+    threshold_db: f64,
+    ratio: f64,
+    attack_sec: f64,
+    release_sec: f64,
+) {
+    if buf.is_empty() || trigger.is_empty() {
+        return;
+    }
+    let sr = buf.sample_rate as f64;
+    let ratio = ratio.clamp(1.0, 20.0);
+    let atk_c = (-1.0 / (attack_sec.max(0.0005) * sr)).exp();
+    let rel_c = (-1.0 / (release_sec.max(0.01) * sr)).exp();
+    let mut env = 0.0f64;
+
+    for i in 0..buf.len() {
+        let trig_l = trigger.left.get(i).copied().unwrap_or(0.0).abs() as f64;
+        let trig_r = trigger.right.get(i).copied().unwrap_or(0.0).abs() as f64;
+        let lvl = trig_l.max(trig_r);
+        let coeff = if lvl > env { atk_c } else { rel_c };
+        env = coeff * env + (1.0 - coeff) * lvl;
+
+        let env_db = if env > 1e-6 { 20.0 * env.log10() } else { -120.0 };
+        let gr_db = if env_db > threshold_db {
+            (env_db - threshold_db) * (1.0 - 1.0 / ratio)
+        } else {
+            0.0
+        };
+        let gain = db_to_linear(-gr_db) as f32;
+        buf.left[i] *= gain;
+        buf.right[i] *= gain;
+    }
+}
+
 pub fn reverse(buf: &mut AudioBuffer) {
     buf.left.reverse();
     buf.right.reverse();

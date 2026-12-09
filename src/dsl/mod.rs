@@ -52,6 +52,7 @@ pub fn dsl_reference() -> &'static str {
 - `duration 1.5s`      — default generator duration (`s`, `ms`, `b`)
 - `rate 44100`         — sample rate in Hz (default 44100)
 - `seed 42`            — deterministic RNG seed for noise/plucks/pads
+- `param name = 440Hz (110Hz..1760Hz)` — live macro knob overridable via `--var name=...`, Studio sliders, and `sona mutate`
 
 ## Units & Musical Notes
 - Frequencies: `440Hz`, `2.4kHz`, or bare note names: `C4`, `F#5`, `Bb2`, `A3`
@@ -73,8 +74,10 @@ pub fn dsl_reference() -> &'static str {
 - `bell(freq|note, decay=450ms)`             — harmonic chime/bell
 - `modal(freq|note, material=wood|glass|ceramic|metal|marimba|stone, decay=250ms, strike=0.7)` — physical modal resonator
 - `pad("Cmaj7", detune=12, voices=4)`        — lush stereo chord pad
-- `seq("C4 E4 G4 B4 . G4", step=0.5b, synth=pluck|saw|sine|square|fm|bell)`
-- `pattern("X...x..x..x.o...", sound, step=0.25b)` — X=1.0, x=0.85, o=0.55, g=0.30
+- `partials(spec, pitch=1.0, bright=1.0, width=0.35)` — 40-partial Spectral Modeling additive synth (emitted by `sona reverse --mode hifi`)
+- `residual(env_spec)`                       — stochastic transient/breath residual layer paired with `partials()`
+- `seq("C4 E4 G4 B4 . G4", step=0.5b, synth=pluck|saw|sine|square|fm|bell, swing=0, humanize=0ms)`
+- `pattern("X...x..x..x.o...", sound, step=0.25b, swing=0, humanize=0ms)` — X=1.0, x=0.85, o=0.55, g=0.30
 
 ## Parameter Modulation Curves (pass into filter cutoffs!)
 - `ramp(200Hz, 4800Hz, curve=exp|lin)`       — smooth frequency sweep
@@ -103,6 +106,7 @@ pub fn dsl_reference() -> &'static str {
 - `tremolo(rate=5Hz, depth=0.5)`
 - `reverse()` / `trim(start, end)` / `loop(2)`
 - `compress(threshold=-16dB, ratio=4, attack=8ms, release=80ms, makeup=2dB)` — studio bus compressor
+- `sidechain(trigger, threshold=-18dB, ratio=6, release=120ms, attack=3ms)` — rhythmic envelope ducker (alias `duck`)
 - `seamless(crossfade=180ms)`                — equal-power tail-to-head loop crossfade
 - `normalize(-14LUFS)` or `normalize(-1dB)`
 - `limit(-1dB)`                              — brickwall true-peak limiter

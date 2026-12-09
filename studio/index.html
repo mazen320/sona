@@ -206,6 +206,15 @@
     padding: 7px 9px; border-radius: 5px; background: var(--bg); border-left: 3px solid var(--mint);
     color: var(--text);
   }
+  .param-row { display: grid; grid-template-columns: 96px 1fr 68px; gap: 8px; align-items: center; margin-bottom: 6px; font-family: var(--mono); font-size: 11px; }
+  .param-row input[type="range"] { width: 100%; accent-color: var(--mint); cursor: pointer; }
+  .param-val { text-align: right; color: var(--mint); font-variant-numeric: tabular-nums; }
+  .drop-overlay {
+    position: fixed; inset: 0; background: rgba(8, 10, 15, 0.88);
+    border: 2px dashed var(--mint); z-index: 999; display: flex;
+    align-items: center; justify-content: center; flex-direction: column; gap: 10px;
+    font-family: var(--mono); color: var(--mint); font-size: 15px; pointer-events: none;
+  }
 
   .hidden { display: none !important; }
 
@@ -235,6 +244,19 @@
         <span>SEED</span>
         <input id="seed-input" type="number" value="42" min="0" />
         <button class="icon-btn" id="btn-rand-seed" title="Randomize Seed">RNG</button>
+      </div>
+      <div class="control-group">
+        <span>VOL</span>
+        <input id="vol-slider" type="range" min="0" max="100" value="50" style="width:62px;accent-color:var(--mint)" />
+        <span id="vol-readout" style="min-width:28px;color:var(--mint)">50%</span>
+      </div>
+      <div class="control-group">
+        <select id="reverse-mode" title="Reverse Audio Mode">
+          <option value="hifi" selected>HI-FI SMS</option>
+          <option value="synth">SYNTH PATCH</option>
+        </select>
+        <button class="icon-btn" id="btn-reverse" title="Reverse any WAV into editable .sona code">REVERSE WAV</button>
+        <input id="wav-upload" type="file" accept=".wav,audio/wav" class="hidden" />
       </div>
       <button class="primary" id="btn-render" title="Ctrl+Enter">RENDER + PLAY</button>
       <button id="btn-stop">STOP</button>
@@ -267,6 +289,7 @@
           <button class="chip" data-snip="|> lpf(cutoff=ramp(200Hz, 5200Hz), q=2.0)">+ sweep</button>
           <button class="chip" data-snip="|> compress(threshold=-14dB, ratio=4, makeup=2dB)">+ compress</button>
           <button class="chip" data-snip="|> delay(time=180ms, feedback=0.35, mix=0.28, pingpong=true)">+ delay</button>
+          <button class="chip" data-snip="|> sidechain(kick, threshold=-18dB, ratio=6, release=120ms)">+ sidechain</button>
           <button class="chip" data-snip="|> reverb(room=0.55, damp=0.4, mix=0.3)">+ reverb</button>
           <button class="chip" data-snip="|> seamless(crossfade=200ms)">+ seamless</button>
         </div>
@@ -317,6 +340,14 @@
           <img id="proof-img" alt="Acoustic spectrogram and waveform proof" />
         </div>
 
+        <div class="card hidden" id="params-card">
+          <div class="card-title">
+            <span>LIVE PARAM MACROS</span>
+            <span style="color:var(--mint)">SOUND DNA</span>
+          </div>
+          <div id="params-list"></div>
+        </div>
+
         <div class="metrics-grid">
           <div class="metric"><div class="metric-k">Integrated</div><div class="metric-v accent" id="m-lufs">—</div></div>
           <div class="metric"><div class="metric-k">True Peak</div><div class="metric-v" id="m-peak">—</div></div>
@@ -339,6 +370,10 @@
     </aside>
   </div>
 </div>
+<div id="drop-overlay" class="drop-overlay hidden">
+  <div>DROP ANY .WAV FILE TO REVERSE-ENGINEER INTO .SONA CODE</div>
+  <div style="font-size:11px;color:var(--muted)">Runs locally in native Rust DSP</div>
+</div>
 
 <script>
 const state = {
@@ -350,11 +385,14 @@ const state = {
   audioCtx: null,
   audioBuffer: null,
   sourceNode: null,
+  gainNode: null,
   analyser: null,
   playing: false,
   playStartCtxTime: 0,
   playOffset: 0,
   rafId: null,
+  paramValues: {},
+  paramTimer: null,
 };
 
 const el = (id) => document.getElementById(id);
@@ -417,11 +455,58 @@ function renderPresetList() {
 
 function selectPreset(preset, autoplay) {
   state.activePreset = preset;
+  state.paramValues = {};
   el('active-title').textContent = preset.name + '.sona';
   editor.value = preset.code.trim() + '\n';
   updateGutter();
   renderPresetList();
   renderAndPlay(autoplay);
+}
+
+function renderParamSliders(params) {
+  const card = el('params-card');
+  const list = el('params-list');
+  if (!params || params.length === 0) {
+    card.classList.add('hidden');
+    list.innerHTML = '';
+    return;
+  }
+  card.classList.remove('hidden');
+  const sig = params.map(p => `${p.name}:${p.min}:${p.max}:${p.unit}`).join('|');
+  if (list.dataset.sig === sig) return;
+  list.dataset.sig = sig;
+  list.innerHTML = '';
+  for (const p of params) {
+    const unit = p.unit || '';
+    const min = p.min !== null && p.min !== undefined ? p.min : p.default * 0.25;
+    const max = p.max !== null && p.max !== undefined ? p.max : (p.default === 0 ? 1 : p.default * 2.5);
+    const step = (max - min) / 100 || 0.01;
+    const val = state.paramValues[p.name] !== undefined ? parseFloat(state.paramValues[p.name]) : p.default;
+    const row = document.createElement('div');
+    row.className = 'param-row';
+    const lbl = document.createElement('span');
+    lbl.textContent = p.name;
+    lbl.style.color = 'var(--muted)';
+    const inp = document.createElement('input');
+    inp.type = 'range';
+    inp.min = String(min);
+    inp.max = String(max);
+    inp.step = String(step);
+    inp.value = String(val);
+    const valEl = document.createElement('span');
+    valEl.className = 'param-val';
+    const fmt = (n) => (Math.abs(n) >= 100 ? n.toFixed(0) : Math.abs(n) >= 10 ? n.toFixed(1) : n.toFixed(2)) + unit;
+    valEl.textContent = fmt(val);
+    inp.oninput = () => {
+      const n = parseFloat(inp.value);
+      valEl.textContent = fmt(n);
+      state.paramValues[p.name] = n + unit;
+      clearTimeout(state.paramTimer);
+      state.paramTimer = setTimeout(() => renderAndPlay(true), 110);
+    };
+    row.append(lbl, inp, valEl);
+    list.appendChild(row);
+  }
 }
 
 async function renderAndPlay(autoplay) {
@@ -433,6 +518,7 @@ async function renderAndPlay(autoplay) {
     title: state.activePreset ? state.activePreset.name : 'CUSTOM PATCH',
     sample_rate: parseInt(el('sample-rate').value, 10),
     seed: parseInt(el('seed-input').value || '42', 10),
+    vars: state.paramValues,
   };
 
   try {
@@ -455,6 +541,7 @@ async function renderAndPlay(autoplay) {
     el('render-stats').textContent = `${data.render_ms.toFixed(1)} ms | ${(data.wav_bytes / 1024).toFixed(1)} KB WAV`;
 
     updateTelemetry(a);
+    renderParamSliders(data.params || []);
     el('proof-img').src = 'data:image/png;base64,' + data.png_base64;
     drawWaveform(0);
 
@@ -497,8 +584,13 @@ async function playFrom(offsetSec) {
   analyser.fftSize = 2048;
   analyser.smoothingTimeConstant = 0.78;
 
+  const gainNode = state.audioCtx.createGain();
+  gainNode.gain.value = (parseInt(el('vol-slider').value, 10) || 50) / 100;
+  state.gainNode = gainNode;
+
   src.connect(analyser);
-  analyser.connect(state.audioCtx.destination);
+  analyser.connect(gainNode);
+  gainNode.connect(state.audioCtx.destination);
 
   const clamped = Math.max(0, Math.min(offsetSec, state.audioBuffer.duration - 0.01));
   src.start(0, clamped);
@@ -667,6 +759,67 @@ function updateTelemetry(a) {
 // Interactive bindings
 el('btn-render').onclick = () => renderAndPlay(true);
 el('btn-stop').onclick = stopAudio;
+el('vol-slider').oninput = () => {
+  const pct = parseInt(el('vol-slider').value, 10);
+  el('vol-readout').textContent = pct + '%';
+  if (state.gainNode) state.gainNode.gain.value = pct / 100;
+};
+
+async function reverseWavFile(file) {
+  const status = el('status-msg');
+  const mode = el('reverse-mode').value || 'hifi';
+  status.className = 'status-ok';
+  status.textContent = `Reversing ${file.name} (${mode.toUpperCase()}) in native Rust...`;
+  try {
+    const bytes = await file.arrayBuffer();
+    const res = await fetch(`/api/reverse?mode=${encodeURIComponent(mode)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: bytes,
+    });
+    const data = await res.json();
+    if (!res.ok || data.error) {
+      status.className = 'status-err';
+      status.textContent = data.error || 'Reverse failed';
+      return;
+    }
+    state.activePreset = { name: file.name.replace(/\.wav$/i, '') + '-reversed' };
+    state.paramValues = {};
+    el('active-title').textContent = state.activePreset.name + '.sona';
+    editor.value = data.code;
+    updateGutter();
+    await renderAndPlay(true);
+    if (data.diff_png_base64) {
+      el('proof-img').src = 'data:image/png;base64,' + data.diff_png_base64;
+    }
+    const pct = Number(data.comparison.overall_match_pct || 0).toFixed(1);
+    status.className = 'status-ok';
+    status.textContent = `Reversed ${file.name} -> ${data.archetype} | ${pct}% match | ${data.compression_ratio}x smaller | ${data.reverse_ms.toFixed(1)} ms`;
+  } catch (err) {
+    status.className = 'status-err';
+    status.textContent = 'Reverse error: ' + err.message;
+  }
+}
+
+el('btn-reverse').onclick = () => el('wav-upload').click();
+el('wav-upload').onchange = (e) => {
+  const f = e.target.files?.[0];
+  if (f) reverseWavFile(f);
+  e.target.value = '';
+};
+window.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  el('drop-overlay').classList.remove('hidden');
+});
+window.addEventListener('dragleave', (e) => {
+  if (e.relatedTarget === null) el('drop-overlay').classList.add('hidden');
+});
+window.addEventListener('drop', (e) => {
+  e.preventDefault();
+  el('drop-overlay').classList.add('hidden');
+  const f = e.dataTransfer?.files?.[0];
+  if (f) reverseWavFile(f);
+});
 el('btn-loop').onclick = () => {
   state.loop = !state.loop;
   el('btn-loop').classList.toggle('active-toggle', state.loop);

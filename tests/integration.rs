@@ -300,6 +300,7 @@ fn test_pack_builds_manifest_ts_gd_and_enforces_qa_gate() {
     let out_dir = tmp.join("dist");
     let ts_file = tmp.join("audio.ts");
     let gd_file = tmp.join("audio.gd");
+    let cs_file = tmp.join("SonaAudioPack.cs");
 
     let summary = sona::pack::build_pack(&sona::pack::PackOptions {
         input_dir: std::path::PathBuf::from("examples"),
@@ -308,6 +309,7 @@ fn test_pack_builds_manifest_ts_gd_and_enforces_qa_gate() {
         strict: true,
         ts_out: Some(ts_file.clone()),
         gd_out: Some(gd_file.clone()),
+        cs_out: Some(cs_file.clone()),
         base_url: "/sfx".to_string(),
         sample_rate: None,
     })
@@ -326,6 +328,11 @@ fn test_pack_builds_manifest_ts_gd_and_enforces_qa_gate() {
     assert!(gd.contains("class_name SonaAudioPack"));
     assert!(gd.contains("const STARTUP_CHIME"));
 
+    let cs = std::fs::read_to_string(&cs_file).unwrap();
+    assert!(cs.contains("public enum SonaSoundId"));
+    assert!(cs.contains("public static class SonaAudioPack"));
+    assert!(cs.contains("StartupChime"));
+
     // Now test QA gate rejection on a clipping file
     let bad_dir = tmp.join("bad_src");
     std::fs::create_dir_all(&bad_dir).unwrap();
@@ -337,6 +344,7 @@ fn test_pack_builds_manifest_ts_gd_and_enforces_qa_gate() {
         strict: false,
         ts_out: None,
         gd_out: None,
+        cs_out: None,
         base_url: "/sfx".to_string(),
         sample_rate: None,
     })
@@ -450,4 +458,82 @@ fn test_reverse_audio_synthesizes_high_match_editable_sona_code() {
         );
         assert_eq!(&diff_png[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
     }
+}
+
+#[test]
+fn test_sidechain_ducking_attenuates_pad_on_kick() {
+    // 120 BPM => 0.5s per beat; 0.25b = 0.125s; kick hits at t=0.0s and t=0.5s
+    let code = r#"
+duration 1.0s
+bpm 120
+let kick_sig = pattern("X...X...", kick(155Hz, 44Hz, 120ms), step=0.25b)
+let pad_dry = sine(220Hz) * 0.5
+pad_dry |> sidechain(kick_sig, threshold=-24dB, ratio=8, attack=2ms, release=80ms)
+"#;
+    let ducked = dsl::render_source(code, &RenderOptions::default()).expect("render sidechain");
+    let sr = ducked.sample_rate as usize;
+    // Measure RMS right on the second kick transient (0.50s..0.58s) vs between kicks (0.30s..0.45s)
+    let rms = |start_s: f32, end_s: f32| -> f32 {
+        let i0 = (start_s * sr as f32) as usize;
+        let i1 = ((end_s * sr as f32) as usize).min(ducked.len());
+        let sum: f32 = ducked.left[i0..i1].iter().map(|s| s * s).sum();
+        (sum / (i1 - i0).max(1) as f32).sqrt()
+    };
+    let on_kick = rms(0.51, 0.57);
+    let between_kicks = rms(0.32, 0.45);
+    assert!(
+        on_kick < between_kicks * 0.55,
+        "sidechain did not duck pad on kick: on_kick={:.4}, between_kicks={:.4}",
+        on_kick,
+        between_kicks
+    );
+}
+
+#[test]
+fn test_swing_and_humanize_groove() {
+    let straight_code = r#"
+duration 1.0s
+bpm 120
+pattern("x.x.x.x.", hat(40ms), step=0.25b, swing=0.0)
+"#;
+    let swung_code = r#"
+duration 1.0s
+bpm 120
+pattern("x.x.x.x.", hat(40ms), step=0.25b, swing=0.35)
+"#;
+    let seq_human_code = r#"
+duration 1.0s
+bpm 120
+seq("C4 E4 G4 B4", step=0.5b, synth="pluck", swing=0.25, humanize=12ms)
+"#;
+    let straight = dsl::render_source(straight_code, &RenderOptions::default()).unwrap();
+    let swung = dsl::render_source(swung_code, &RenderOptions::default()).unwrap();
+    assert_ne!(straight.left, swung.left, "swing=0.35 should shift odd steps relative to straight");
+
+    let h1 = dsl::render_source(
+        seq_human_code,
+        &RenderOptions {
+            seed_override: Some(11),
+            ..RenderOptions::default()
+        },
+    )
+    .unwrap();
+    let h1_repeat = dsl::render_source(
+        seq_human_code,
+        &RenderOptions {
+            seed_override: Some(11),
+            ..RenderOptions::default()
+        },
+    )
+    .unwrap();
+    let h2 = dsl::render_source(
+        seq_human_code,
+        &RenderOptions {
+            seed_override: Some(99),
+            ..RenderOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(h1.left, h1_repeat.left, "humanize must be 100% deterministic for same seed");
+    assert_ne!(h1.left, h2.left, "different seeds with humanize should produce micro-groove variation");
 }

@@ -23,22 +23,34 @@ Use `sona` whenever a project needs crisp, deterministic, zero-dependency audio 
 ## Useful Commands
 
 ```bash
-# List all 16 built-in studio presets
+# List all 20 built-in studio presets
 sona presets
 
 # Render a preset directly to WAV + visual proof PNG + JSON report
 sona render --preset ui-confirm -o public/sfx/confirm.wav --png /tmp/confirm.png --json
 
-# Render inline .sona code
+# Render inline .sona code (with optional live param overrides)
 sona render -e 'bell(E6) |> reverb(room=0.4, mix=0.25) |> normalize(-14LUFS) |> limit(-1dB)' -o chime.wav
+sona render patch.sona --var pitch=520Hz --var space=0.4 -o custom.wav
 
-# Batch-compile a folder of .sona files into a game/app audio pack with manifest.json
-sona batch ./sfx-src -o ./public/sfx --png
+# Reverse-engineer ANY real WAV file into editable .sona code (90-97.5% match)
+sona reverse reference.wav --mode hifi -o sound.sona --png proof.png
+sona reverse reference.wav --mode synth -o compact.sona --png proof_synth.png
 
-# Inspect any existing WAV file
+# Generate a QA-verified variation pack from param sliders
+sona mutate sound.sona --count 8 -o ./variations/
+
+# QA-gated game/app asset pack with TypeScript, Godot 4 GDScript, and Unity C# bindings
+sona pack ./sfx-src -o ./public/sfx --ts ./src/audio.ts --gd ./audio_pack.gd --cs ./SonaAudioPack.cs --strict
+
+# Hot-reload watch mode for live game-dev sound design
+sona watch ./sfx-src -o ./public/sfx --cs ./Assets/Scripts/SonaAudioPack.cs
+
+# Inspect or compare WAV files
 sona inspect ./public/sfx/confirm.wav --png /tmp/inspect.png --json
+sona compare reference.wav candidate.wav --png /tmp/diff.png --json
 
-# Launch the interactive local Web Studio
+# Launch the interactive local Web Studio (with drag-and-drop WAV->Code + live param sliders)
 sona studio --port 4410
 ```
 
