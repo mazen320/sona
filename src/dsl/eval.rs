@@ -45,10 +45,6 @@ struct EvalContext {
 }
 
 impl EvalContext {
-    fn default_frames(&self) -> usize {
-        ((self.duration_sec * self.sample_rate as f64).round() as usize).max(1)
-    }
-
     fn to_seconds(&self, val: f64, unit: Unit) -> f64 {
         match unit {
             Unit::Ms => val * 0.001,
@@ -368,18 +364,26 @@ fn eval_binary(
     }
 }
 
-fn resolve_frames(ctx: &EvalContext, ea: &EvalArgs) -> Result<usize, String> {
-    if let Some((v, sp)) = ea.named.get("dur").or_else(|| ea.named.get("duration")) {
+fn resolve_frames(ctx: &EvalContext, ea: &EvalArgs, span: Span) -> Result<usize, String> {
+    let (seconds, span) = if let Some((v, sp)) = ea.named.get("dur").or_else(|| ea.named.get("duration")) {
         let (n, u) = ctx.to_num(v, *sp)?;
-        let secs = ctx.to_seconds(n, u).clamp(0.005, 60.0);
-        return Ok(((secs * ctx.sample_rate as f64).round() as usize).max(1));
+        (ctx.to_seconds(n, u).clamp(0.005, 60.0), *sp)
+    } else {
+        (ctx.duration_sec, span)
+    };
+    let frames = ((seconds * ctx.sample_rate as f64).round() as usize).max(1);
+    if frames > MAX_BUFFER_FRAMES {
+        return Err(format!(
+            "Line {}, col {}: duration exceeds maximum safe buffer length ({} frames at {} Hz)",
+            span.line, span.col, MAX_BUFFER_FRAMES, ctx.sample_rate
+        ));
     }
-    Ok(ctx.default_frames())
+    Ok(frames)
 }
 
 fn eval_call(ctx: &mut EvalContext, name: &str, ea: &EvalArgs, span: Span) -> Result<Value, String> {
     let sr = ctx.sample_rate;
-    let frames = resolve_frames(ctx, ea)?;
+    let frames = resolve_frames(ctx, ea, span)?;
 
     match name {
         "sine" => {

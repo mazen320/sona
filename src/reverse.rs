@@ -144,6 +144,15 @@ pub fn reverse_audio(reference: &AudioBuffer, opts: &ReverseOptions) -> Result<R
         return Err("Cannot reverse empty audio buffer".to_string());
     }
 
+    const MAX_REVERSE_SECONDS: usize = 12;
+    if reference.len() > reference.sample_rate as usize * MAX_REVERSE_SECONDS {
+        return Err(format!(
+            "Reverse audio is limited to {} seconds (input is {:.3} seconds). Trim the audio before reversing.",
+            MAX_REVERSE_SECONDS,
+            reference.duration_sec()
+        ));
+    }
+
     let ref_report = analysis::analyze(reference);
     if ref_report.silent {
         return Err("Reference audio is silent; nothing to synthesize".to_string());
@@ -357,7 +366,7 @@ fn lerp_log(t: f64, lo: f64, hi: f64) -> f64 {
 }
 
 fn emit_sona_code(arch: Archetype, g: &[f64; 6], f: &ExtractedFeatures, label: &str) -> String {
-    let dur = f.duration_sec.clamp(0.06, 8.0);
+    let dur = f.duration_sec.max(0.06);
     // Ear-safe loudness ceiling (-16 LUFS max so reversed patches never blast headphones)
     let lufs = f.target_lufs.clamp(-24.0, -16.0);
     let f_main = lerp_log(g[0], 35.0, 5000.0);
@@ -546,7 +555,7 @@ fn extract_features(buf: &AudioBuffer, report: &analysis::AcousticReport) -> Ext
     let duration_sec = if raw_dur <= 4.0 {
         raw_dur.clamp(0.06, 4.0)
     } else {
-        (last_active as f64 / sr).clamp(0.06, 8.0)
+        (last_active as f64 / sr).max(0.06)
     };
     let flatness = analysis::spectral_flatness(buf);
 
@@ -887,7 +896,7 @@ fn reverse_hifi_sms(
     let mono = reference.mono_mix();
     let sr = reference.sample_rate as f64;
     let n = mono.len();
-    let dur = (n as f64 / sr).clamp(0.06, 12.0);
+    let dur = (n as f64 / sr).max(0.06);
     let flatness = analysis::spectral_flatness(reference);
 
     const TIME_SLICES: usize = 24;
