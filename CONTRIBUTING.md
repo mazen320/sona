@@ -49,6 +49,6 @@ cargo build --release
 ---
 
 ## Ideas Welcome Right Now
-- **AAA SFX Presets**: gunshots, sci-fi doors, magic spells, retro chiptune SFX, horror risers, UI micro-interactions.
+- **Layered SFX & Foley Presets**: weapons, sci-fi doors, magic spells, retro chiptune SFX, risers, UI micro-interactions.
 - **DSP Primitives**: granular cloud synth, stereo shimmer reverb, tape flutter/wow, multiband compressor, MIDI importer.
 - **Engine Integrations**: Unity, Godot 4, Unreal, Bevy, and Three.js wrappers for `sona pack` & `web/sona.wasm`.

@@ -456,10 +456,10 @@ mix(sub, shimmer, stardust)
         code: include_str!("../examples/berlin_warehouse.sona"),
     },
     Preset {
-        name: "aaa-cinematic-braam",
-        category: "aaa",
-        description: "Dune/Inception-style trailer horn impact with brass supersaw, formant growl & sub drop",
-        code: r#"# AAA Cinematic Trailer Braam (Dune / Inception style)
+        name: "sfx-cinematic-braam",
+        category: "sfx",
+        description: "Layered trailer horn impact with brass supersaw, formant growl & sub drop",
+        code: r#"# Layered Cinematic Trailer Braam (supersaw + formant growl + sub drop)
 duration 3.4s
 seed 707
 param pitch = 55Hz (36Hz..82Hz)
@@ -505,10 +505,10 @@ mix(slam, sub_drop, brass, grit)
 "#,
     },
     Preset {
-        name: "aaa-railgun-shot",
-        category: "aaa",
-        description: "Sci-fi hyper-railgun: capacitor charge -> transient crack -> sub thump -> plasma canyon tail",
-        code: r#"# AAA Sci-Fi Railgun Fire (Charge -> Crack -> Sub Thump -> Plasma Tail)
+        name: "sfx-railgun-shot",
+        category: "sfx",
+        description: "Sci-fi railgun: capacitor charge -> transient crack -> sub thump -> comb plasma tail",
+        code: r#"# Sci-Fi Railgun Fire (Charge -> Crack -> Sub Thump -> Plasma Tail)
 duration 1.6s
 seed 303
 param charge_hz = 2600Hz (1200Hz..4800Hz)
@@ -556,10 +556,10 @@ mix(charge, crack, punch, plasma_tail)
 "#,
     },
     Preset {
-        name: "aaa-kill-confirm",
-        category: "aaa",
-        description: "Valorant/Overwatch-style crisp headshot kill confirm (crystal snap + rising harmonic chime)",
-        code: r#"# AAA Shooter Kill Confirm / Headshot Chime (Valorant / Overwatch feel)
+        name: "sfx-kill-confirm",
+        category: "sfx",
+        description: "Crisp shooter kill-confirm chime (glass transient snap + rising harmonic bell)",
+        code: r#"# Shooter Kill Confirm Chime (glass transient snap + rising harmonic bell)
 duration 0.85s
 seed 88
 param root_hz = 1046.5Hz (660Hz..1760Hz)
@@ -590,10 +590,10 @@ mix(snap, sub_thump, chime1, chime2)
 "#,
     },
     Preset {
-        name: "aaa-sword-clash",
-        category: "aaa",
-        description: "Sekiro/Elden Ring heavy steel parry clash (dual metallic ring + comb spark + arena reverb)",
-        code: r#"# AAA Heavy Steel Parry / Sword Clash (Sekiro / Elden Ring feel)
+        name: "sfx-sword-clash",
+        category: "sfx",
+        description: "Metallic sword parry clash (dual modal steel rings + comb spark + room tail)",
+        code: r#"# Heavy Steel Parry / Sword Clash (dual modal metal + comb spark)
 duration 1.5s
 seed 404
 param steel_hz = 920Hz (520Hz..1800Hz)
@@ -634,10 +634,10 @@ mix(spark, hilt_impact, blade_a, blade_b)
 "#,
     },
     Preset {
-        name: "aaa-mech-roar",
-        category: "aaa",
-        description: "Titanfall/Doom giant mech & beast roar (dual formant growl/metal + pitch-swept FM + sub rumble)",
-        code: r#"# AAA Heavy Mech / Kaiju Roar (Formant Growl + Metallic Hydraulic Scrape + Sub)
+        name: "sfx-mech-roar",
+        category: "sfx",
+        description: "Heavy mech/creature roar (dual formant growl/metal + pitch-swept FM + sub rumble)",
+        code: r#"# Heavy Mech / Creature Roar (Formant Growl + Metallic Scrape + Sub)
 duration 2.4s
 seed 666
 param pitch = 78Hz (45Hz..135Hz)
@@ -675,10 +675,10 @@ mix(growl_core, hydraulic, chest_sub)
 "#,
     },
     Preset {
-        name: "aaa-apple-ui-taptic",
-        category: "aaa",
-        description: "Apple/Linear ultra-clean organic UI confirmation (warm marimba double-tap, zero hiss)",
-        code: r#"# AAA Minimal Product UI Confirmation (Apple / Linear Taptic Polish)
+        name: "sfx-ui-taptic",
+        category: "sfx",
+        description: "Clean organic UI confirmation double-tap (warm marimba modal + subtle bell, zero hiss)",
+        code: r#"# Minimal Product UI Confirmation (warm marimba double-tap, zero hiss)
 duration 0.55s
 seed 12
 param base_hz = 587.33Hz (330Hz..988Hz)

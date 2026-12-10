@@ -944,7 +944,7 @@ pub fn pitch_resample(src: &AudioBuffer, ratio: f64, max_frames: usize) -> Audio
 }
 
 /// Dual-envelope SPL-style Transient Shaper: independently sculpts attack punch & tail sustain.
-/// `attack` in -1.0..2.0 (positive = snappy AAA impact), `sustain` in -1.0..1.5.
+/// `attack` in -1.0..2.0 (positive = snappy impact), `sustain` in -1.0..1.5.
 pub fn transient(buf: &mut AudioBuffer, attack: f64, sustain: f64) {
     if buf.is_empty() {
         return;

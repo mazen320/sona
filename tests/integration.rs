@@ -642,7 +642,7 @@ seq("C5 E5 G5", step=0.5b, voice=my_bell, root=C4) |> normalize(-14LUFS) |> limi
 }
 
 #[test]
-fn test_aaa_dsp_transient_formant_comb_and_haas() {
+fn test_sfx_dsp_transient_formant_comb_and_haas() {
     let buf = dsl::render_source(
         r#"
 duration 0.6s
@@ -656,7 +656,7 @@ supersaw(90Hz, voices=5, detune=20, width=0.5)
 "#,
         &RenderOptions::default(),
     )
-    .expect("AAA DSP chain renders clean");
+    .expect("layered SFX DSP chain renders clean");
     let report = analysis::analyze(&buf);
     assert_eq!(report.verdict, "pass");
     assert_eq!(report.clipping_samples, 0);

@@ -8,7 +8,7 @@ This repository is **`sona`** (`v0.6.0`) — a zero-dependency, pure safe-Rust (
 
 1. **Zero external Rust crates**: `[dependencies]` in `Cargo.toml` and `crates/sona-wasm/Cargo.toml` MUST stay empty. Pure `std` only.
 2. **100% Safe Rust**: Keep `#![forbid(unsafe_code)]`.
-3. **Keep the GitHub repo private** unless the user explicitly asks to make it public (`https://github.com/mazen320/sona`).
+3. **Public open-source repo**: `https://github.com/mazen320/sona` — never commit personal credentials, local temp WAVs, or machine-specific secrets.
 4. **No ear-destroying static/clipping**:
    - All presets and examples must pass strict QA (`verdict == "pass"`, `clipping_samples == 0`).
    - Always finish patches with `|> normalize(-14LUFS) |> limit(-1.2dB)` (or `-15LUFS` / `-1.5dB` for full songs).
@@ -35,7 +35,7 @@ This repository is **`sona`** (`v0.6.0`) — a zero-dependency, pure safe-Rust (
 | `src/pack.rs` | QA-gated `sona pack` + TypeScript (`--ts`), Godot 4 (`--gd`), Unity C# (`--cs`) codegen |
 | `src/studio_server.rs` + `studio/index.html` | Embedded local Web Studio (`sona studio --port 4410`) with `/api/render` & `/api/reverse` |
 | `crates/sona-wasm/` + `web/` | Zero-dep `web/sona.wasm` + client-side playground (`web/index.html`) + zero-asset arcade demo (`web/demo.html`) |
-| `src/presets.rs` | 28 built-in presets (`aaa`, `ui`, `game`, `music`, `ambient`) |
+| `src/presets.rs` | 28 built-in presets (`sfx`, `ui`, `game`, `music`, `ambient`) |
 | `examples/` | Standalone `.sona` scripts including full tracks (`midnight_pulse.sona`, `berlin_warehouse.sona`) |
 | `tests/integration.rs` & `tests/stress.rs` | 29 tests (23 integration + 6 adversarial stress tests) |
 
@@ -54,7 +54,7 @@ cargo build --release
 .\scripts\build-wasm.ps1
 
 # Render + inspect a preset or script
-.\target\release\sona.exe render --preset aaa-cinematic-braam -o $env:TEMP\out.wav --png $env:TEMP\proof.png --json
+.\target\release\sona.exe render --preset sfx-cinematic-braam -o $env:TEMP\out.wav --png $env:TEMP\proof.png --json
 
 # Launch local Studio
 .\target\release\sona.exe studio --port 4410
@@ -77,6 +77,6 @@ cargo build --release
    - `sona stems song.sona -o ./stems/` — export top-level `let` bindings as individual WAV stems for Ableton / FL Studio.
 4. **Auto-Mix Doctor (`sona doctor track.wav`)**
    - Automated mix critique: detect sub/mid imbalance, excessive HF harshness (`hf_diff`), phase issues, and print exact `.sona` `eq()`/`gain()` fix lines.
-5. **Pre-Public Launch Polish**
-   - Sync `README.md` with `v0.6.0` (28 presets, AAA SFX, TB-303 Acid, Supersaw, EQ, Transient/Formant/Comb/Haas, Unity C#, `sona watch`).
-   - Add GitHub Issue templates (`.github/ISSUE_TEMPLATE/`) for Community Preset PRs & "Beat the Reference" AAA SFX challenges.
+5. **Pre-Public / Community Polish**
+   - Keep `README.md` synced as new DSP modules & presets land.
+   - Add more procedural SFX packs & "Recreate This Sound" community benchmarks.

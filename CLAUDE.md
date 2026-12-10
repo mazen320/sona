@@ -10,4 +10,4 @@ Read **`AGENTS.md`** first — it contains the full repo map, zero-dependency sa
   3. `.\scripts\build-wasm.ps1` (whenever `src/` or `crates/sona-wasm/` changes)
 - **Listen with data**: When touching DSP or presets, render to WAV + PNG, inspect the spectrogram PNG, verify `verdict == "pass"` and `clipping_samples == 0`, and check high-frequency derivative spikes (`hf_diff`) so headphones never hear static or clicks.
 - **Keep responses ADHD-friendly**: short, bold keywords up front, scannable bullets, no walls of text.
-- **Keep repo private** unless explicitly told otherwise.
+- **Public open-source repo**: never commit secrets, API keys, or local temp artifacts.
