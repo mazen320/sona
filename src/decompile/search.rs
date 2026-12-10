@@ -275,9 +275,17 @@ impl Target {
         let rep = analysis::analyze(&audio);
         let feat = Features::new(&audio);
         let print = Fingerprint::new(&audio);
+        let target_lufs = if rep.integrated_lufs.is_finite() {
+            // Match the reference's actual loudness unless the reference itself was clipped above -1.5 dBFS.
+            let safe_cap = (rep.integrated_lufs - rep.peak_dbfs - 1.5).min(-8.0);
+            let desired = rep.integrated_lufs.min(safe_cap);
+            ((desired * 2.0).round() / 2.0).clamp(-30.0, -8.0)
+        } else {
+            -14.0
+        };
         let ctx = Ctx {
             dur: ((audio.duration_sec() * 1000.0).ceil() / 1000.0).max(0.02),
-            lufs: (rep.integrated_lufs - rep.peak_dbfs - 2.0).clamp(-24.0, -10.0).round(),
+            lufs: target_lufs,
             bright_hz: (2f64.powf(print.centroid_oct() as f64) * 1.3).clamp(800.0, 6500.0),
             weight_hz: (2f64.powf(print.centroid_oct() as f64) * 0.7).clamp(90.0, 1500.0),
         };
@@ -329,9 +337,32 @@ impl Target {
         }
         let set = |v: f64| unlog(v, FREQ.0, FREQ.1);
         match l.kind {
-            Kind::Chirp => {
+            Kind::Chirp | Kind::SawSweep | Kind::SquareSweep => {
                 l.g[F] = set(f.start_hz * sweep);
                 l.g[F2] = set(if chance(rng, 0.6) { f.end_hz } else { partial });
+            }
+            Kind::Modes => {
+                let mut sorted_peaks: Vec<f64> = f.peaks.iter().map(|p| p.0).collect();
+                sorted_peaks.sort_by(|a, b| a.total_cmp(b));
+                let base = sorted_peaks
+                    .iter()
+                    .copied()
+                    .find(|&hz| hz >= 80.0 && hz <= 4000.0)
+                    .unwrap_or(partial.clamp(80.0, 4000.0));
+                l.g[F] = set(base);
+                let upper: Vec<f64> = sorted_peaks
+                    .iter()
+                    .copied()
+                    .filter(|&hz| hz > base * 1.15 && hz < base * 12.0)
+                    .collect();
+                if let Some(&p2) = upper.first() {
+                    let r2 = (p2 / base).clamp(1.15, 4.5);
+                    l.g[F2] = unlog(r2, 1.15, 4.5);
+                    if let Some(&p3) = upper.iter().find(|&&hz| hz > p2 * 1.15) {
+                        let r3_rel = (p3 / p2).clamp(1.15, 3.2);
+                        l.g[F3] = unlog(r3_rel, 1.15, 3.2);
+                    }
+                }
             }
             Kind::Kick => {
                 l.g[F] = set(f.end_hz.min(400.0));
@@ -370,7 +401,7 @@ impl Target {
         } else {
             unlog(hz, FREQ.0, FREQ.1)
         };
-        if l.kind == Kind::Kick || l.kind == Kind::Chirp {
+        if matches!(l.kind, Kind::Kick | Kind::Chirp | Kind::SawSweep | Kind::SquareSweep) {
             l.g[F2] = if l.kind == Kind::Kick { 0.1 } else { l.g[F] };
         }
         let hit = self.feat.hits.iter().rev().find(|h| h.at <= at + 0.03).map_or(0.0, |h| h.at);
@@ -495,9 +526,15 @@ fn templates() -> Vec<Recipe> {
         &[Saw],
         &[Sine],
         &[Chirp],
+        &[SquareSweep],
+        &[SawSweep],
+        &[Modes],
         &[Fm],
         &[Kick],
         &[Arc("pink")],
+        &[SquareSweep, Modes],
+        &[SawSweep, Band("pink")],
+        &[Modes, Band("white")],
         &[Band("white"), Modal("ceramic")],
         &[High("white"), Sine, Sine],
         &[Band("white"), Modal("wood"), Kick],

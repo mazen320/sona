@@ -13,9 +13,12 @@ pub enum Kind {
     Tri,
     Saw,
     Square,
+    SawSweep,
+    SquareSweep,
     Chirp,
     Fm,
     Bell,
+    Modes,
     Modal(&'static str),
     Kick,
     Pluck,
@@ -30,7 +33,7 @@ pub enum Kind {
 use Kind::*;
 
 pub const KINDS: &[Kind] = &[
-    Sine, Tri, Saw, Square, Chirp, Fm, Bell,
+    Sine, Tri, Saw, Square, SawSweep, SquareSweep, Chirp, Fm, Bell, Modes,
     Modal("wood"), Modal("marimba"), Modal("glass"), Modal("ceramic"), Modal("metal"), Modal("stone"),
     Kick, Pluck,
     Band("white"), Band("pink"), Sweep("white"), Sweep("pink"), Arc("pink"),
@@ -72,10 +75,10 @@ impl Kind {
     }
     /// Generators that carry their own decay and take no `env()`.
     fn self_decaying(self) -> bool {
-        matches!(self, Bell | Modal(_) | Kick | Pluck | Hat | Snare)
+        matches!(self, Bell | Modes | Modal(_) | Kick | Pluck | Hat | Snare)
     }
     pub fn gateable(self) -> bool {
-        !self.self_decaying() && self != Chirp
+        !self.self_decaying() && !matches!(self, Chirp | SawSweep | SquareSweep)
     }
 }
 
@@ -91,9 +94,12 @@ impl Layer {
         s.extend_from_slice(match self.kind {
             Sine | Tri | Saw => &[F, DEC, ATT][..],
             Square => &[F, P, DEC, ATT],
+            SawSweep => &[F, F2, DUR, DEC, ATT],
+            SquareSweep => &[F, F2, P, DUR, DEC, ATT],
             Chirp => &[F, F2, DUR, DEC, ATT],
             Fm => &[F, F2, P, MD, DEC, ATT],
             Bell => &[F, DEC],
+            Modes => &[F, F2, F3, P, MD, DEC],
             Modal(_) | Pluck => &[F, DEC, P],
             Kick => &[F, F2, DEC, P],
             Band(_) | High(_) | Low(_) => &[F, P, DEC, ATT],
@@ -210,6 +216,19 @@ impl Ctx {
             Tri => format!("tri({}{gate})", pitch(f)),
             Saw => format!("saw({}{gate})", pitch(f)),
             Square => format!("square({}, pw={}{gate})", pitch(f), num(0.08 + 0.42 * g[P])),
+            SawSweep => format!(
+                "saw(ramp({}, {}, exp), dur={}*length)",
+                pitch(f),
+                pitch(log(g[F2], FREQ.0, FREQ.1)),
+                ms(dur)
+            ),
+            SquareSweep => format!(
+                "square(ramp({}, {}, exp), pw={}, dur={}*length)",
+                pitch(f),
+                pitch(log(g[F2], FREQ.0, FREQ.1)),
+                num(0.08 + 0.42 * g[P]),
+                ms(dur)
+            ),
             Chirp => format!(
                 "chirp({}, {}, dur={}*length)",
                 pitch(f),
@@ -224,6 +243,21 @@ impl Ctx {
                 ms(self.decay(g[MD]).max(0.005))
             ),
             Bell => format!("bell({}, decay={}*length)", pitch(f), ms(decay.max(0.05))),
+            Modes => {
+                let r2 = log(g[F2], 1.15, 4.5);
+                let r3 = r2 * log(g[F3], 1.15, 3.2);
+                let a2 = 0.1 + 0.9 * g[P];
+                let a3 = (0.05 + 0.75 * g[MD]).min(a2 + 0.15);
+                format!(
+                    "modes({}, ratios=\"1,{},{}\", decays=\"1,0.68,0.42\", amps=\"1,{},{}\", decay={}*length)",
+                    pitch(f),
+                    num(r2),
+                    num(r3),
+                    num(a2),
+                    num(a3),
+                    ms(decay.max(0.015))
+                )
+            }
             Modal(m) => format!(
                 "modal({}, material={m}, decay={}*length, strike={}*bright)",
                 pitch(f),
@@ -385,9 +419,10 @@ fn layer_names(r: &Recipe, ctx: &Ctx) -> Vec<String> {
             Sweep(_) | Arc(_) => "whoosh",
             _ if l.kind.is_noise() => "air",
             Chirp => "sweep",
+            SawSweep | SquareSweep => "zap",
             _ if decay < 0.03 => "tick",
             Fm => "zing",
-            Bell | Modal("glass" | "metal") => "ring",
+            Bell | Modes | Modal("glass" | "metal") => "ring",
             Modal(_) => "knock",
             Pluck => "string",
             _ if f < 160.0 => "sub",
@@ -438,7 +473,8 @@ impl Recipe {
         let mut v = Vec::new();
         for l in &self.layers {
             v.extend(l.slots().iter().map(|&s| match s {
-                F | F2 if matches!(l.kind, Chirp | Kick) => 0.4,
+                F | F2 if matches!(l.kind, Chirp | Kick | SawSweep | SquareSweep) => 0.4,
+                F2 | F3 if l.kind == Modes => 0.35,
                 F if !l.kind.is_noise() => 0.07,
                 OFF => 0.25,
                 _ => 1.0,
