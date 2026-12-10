@@ -26,12 +26,12 @@
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body { height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 13px; overflow: hidden; }
 
-  .app { display: grid; grid-template-rows: 52px 1fr; height: 100vh; }
+  .app { display: grid; grid-template-rows: auto minmax(0, 1fr); height: 100vh; height: 100dvh; }
 
   /* Top transport bar */
   .topbar {
     display: flex; align-items: center; justify-content: space-between;
-    padding: 0 16px; background: var(--panel); border-bottom: 1px solid var(--border);
+    flex-wrap: wrap; min-height: 52px; padding: 8px 16px; background: var(--panel); border-bottom: 1px solid var(--border);
     gap: 12px;
   }
   .brand { display: flex; align-items: center; gap: 10px; }
@@ -45,7 +45,7 @@
     padding: 2px 7px; border: 1px solid var(--border-hi); border-radius: 99px;
   }
 
-  .transport { display: flex; align-items: center; gap: 8px; }
+  .transport, .transport-main, .transport-more { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .control-group {
     display: flex; align-items: center; gap: 6px; padding: 4px 8px;
     background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
@@ -75,7 +75,7 @@
   button.icon-btn { padding: 4px 7px; font-size: 11px; }
 
   /* Main 3-column workspace */
-  .main { display: grid; grid-template-columns: 248px 1fr 480px; min-height: 0; }
+  .main { display: grid; grid-template-columns: 248px minmax(0, 1fr) 480px; min-height: 0; }
 
   /* Left preset sidebar */
   .sidebar {
@@ -131,7 +131,7 @@
   .gutter {
     padding: 14px 8px 14px 0; text-align: right; font-family: var(--mono); font-size: 12.5px;
     line-height: 1.6; color: var(--dim); background: #090b10; border-right: 1px solid var(--border);
-    user-select: none; overflow: hidden;
+    user-select: none; overflow: hidden; white-space: pre;
   }
   #code-editor {
     width: 100%; height: 100%; resize: none; border: none; outline: none;
@@ -218,8 +218,53 @@
 
   .hidden { display: none !important; }
 
-  @media (max-width: 1180px) {
-    .main { grid-template-columns: 210px 1fr 400px; }
+  .edited-tag { font-family: var(--mono); font-size: 10px; font-weight: 600; color: var(--amber); margin-left: 8px; }
+  .draft-bar {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 7px 14px;
+    background: rgba(245, 182, 66, 0.1); border-bottom: 1px solid rgba(245, 182, 66, 0.35);
+    font-family: var(--mono); font-size: 11px; color: var(--amber);
+  }
+  .draft-bar select {
+    min-width: 0; max-width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border-hi);
+    border-radius: 5px; padding: 5px 6px; font-family: var(--mono); font-size: 11px;
+  }
+  .draft-bar button { padding: 5px 9px; }
+  .ab-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .ab-note { font-family: var(--mono); font-size: 10px; color: var(--muted); }
+
+  @media (max-width: 1180px) { .main { grid-template-columns: 200px minmax(0, 1fr) 360px; } }
+
+  /* Narrow viewports: one scrolling column, transport pinned to the bottom edge */
+  @media (max-width: 900px) {
+    html, body { height: auto; overflow: visible; overflow-x: clip; }
+    body { padding-bottom: calc(64px + env(safe-area-inset-bottom)); }
+    .app { display: block; height: auto; }
+    .topbar { flex-direction: column; align-items: stretch; padding: 10px 12px; }
+    .transport-main {
+      position: fixed; left: 0; right: 0; bottom: 0; z-index: 50; flex-wrap: nowrap; gap: 6px;
+      padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+      background: var(--panel); border-top: 1px solid var(--border-hi);
+    }
+    .transport-main .primary { flex: 1 1 auto; justify-content: center; white-space: nowrap; }
+    .transport-main .vol-label { display: none; }
+    .transport-main #vol-slider { width: 56px !important; }
+    button, .control-group { min-height: 40px; }
+    .control-group button.icon-btn { min-height: 30px; }
+    .main { display: flex; flex-direction: column; }
+    .sidebar, .editor-pane { border-right: none; border-bottom: 1px solid var(--border); }
+    .preset-list { flex-direction: row; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; }
+    .preset-item { flex: 0 0 210px; justify-content: flex-start; align-items: flex-start; border-color: var(--border); }
+    .snippets { flex-wrap: nowrap; overflow-x: auto; width: 100%; padding-bottom: 2px; }
+    .chip { flex: 0 0 auto; }
+    .editor-wrap { flex: none; height: 46vh; min-height: 260px; }
+    .status-bar { flex-wrap: wrap; }
+    #status-msg { overflow-wrap: anywhere; min-width: 0; }
+    .cockpit { overflow: visible; }
+    .card-title { gap: 8px; }
+  }
+  /* iOS Safari zooms the page when a focused field is smaller than 16px */
+  @media (max-width: 900px) and (pointer: coarse) {
+    #code-editor, .gutter, .control-group input[type="number"], .control-group select, .draft-bar select { font-size: 16px; }
   }
 </style>
 </head>
@@ -232,37 +277,41 @@
       <span class="brand-tag">PURE-RUST DSP STUDIO</span>
     </div>
     <div class="transport">
-      <div class="control-group">
-        <span>RATE</span>
-        <select id="sample-rate">
-          <option value="44100" selected>44.1 kHz</option>
-          <option value="48000">48.0 kHz</option>
-          <option value="22050">22.05 kHz</option>
-        </select>
+      <div class="transport-main">
+        <button class="primary" id="btn-render" title="Ctrl+Enter">RENDER + PLAY</button>
+        <button id="btn-stop">STOP</button>
+        <button id="btn-loop">LOOP</button>
+        <div class="control-group" title="Playback volume (0% mutes)">
+          <span class="vol-label">VOL</span>
+          <input id="vol-slider" type="range" min="0" max="100" value="50" aria-label="Volume" style="width:62px;accent-color:var(--mint)" />
+          <span id="vol-readout" style="min-width:28px;color:var(--mint)">50%</span>
+        </div>
       </div>
-      <div class="control-group">
-        <span>SEED</span>
-        <input id="seed-input" type="number" value="42" min="0" />
-        <button class="icon-btn" id="btn-rand-seed" title="Randomize Seed">RNG</button>
+      <div class="transport-more">
+        <div class="control-group">
+          <span>RATE</span>
+          <select id="sample-rate" aria-label="Sample rate">
+            <option value="44100" selected>44.1 kHz</option>
+            <option value="48000">48.0 kHz</option>
+            <option value="22050">22.05 kHz</option>
+          </select>
+        </div>
+        <div class="control-group">
+          <span>SEED</span>
+          <input id="seed-input" type="number" value="42" min="0" aria-label="Seed" />
+          <button class="icon-btn" id="btn-rand-seed" title="Randomize Seed">RNG</button>
+        </div>
+        <div class="control-group" title="Experimental: approximates a short WAV as editable .sona code">
+          <select id="reverse-mode" aria-label="Reverse mode">
+            <option value="hifi" selected>HI-FI SMS</option>
+            <option value="synth">SYNTH PATCH</option>
+          </select>
+          <button class="icon-btn" id="btn-reverse">REVERSE WAV</button>
+          <input id="wav-upload" type="file" accept=".wav,audio/wav" class="hidden" />
+        </div>
+        <button id="btn-dl-wav">WAV</button>
+        <button id="btn-dl-png">PROOF PNG</button>
       </div>
-      <div class="control-group">
-        <span>VOL</span>
-        <input id="vol-slider" type="range" min="0" max="100" value="50" style="width:62px;accent-color:var(--mint)" />
-        <span id="vol-readout" style="min-width:28px;color:var(--mint)">50%</span>
-      </div>
-      <div class="control-group">
-        <select id="reverse-mode" title="Reverse Audio Mode">
-          <option value="hifi" selected>HI-FI SMS</option>
-          <option value="synth">SYNTH PATCH</option>
-        </select>
-        <button class="icon-btn" id="btn-reverse" title="Reverse any WAV into editable .sona code">REVERSE WAV</button>
-        <input id="wav-upload" type="file" accept=".wav,audio/wav" class="hidden" />
-      </div>
-      <button class="primary" id="btn-render" title="Ctrl+Enter">RENDER + PLAY</button>
-      <button id="btn-stop">STOP</button>
-      <button id="btn-loop">LOOP</button>
-      <button id="btn-dl-wav">WAV</button>
-      <button id="btn-dl-png">PROOF PNG</button>
     </div>
   </header>
 
@@ -284,7 +333,7 @@
 
     <section class="editor-pane">
       <div class="pane-bar">
-        <span class="patch-title" id="active-title">ui-confirm.sona</span>
+        <span><span class="patch-title" id="active-title">ui-confirm.sona</span><span class="edited-tag hidden" id="edited-tag" title="Autosaved in this browser">EDITED</span></span>
         <div class="snippets">
           <button class="chip" data-snip="|> ladder(cutoff=lfo(2Hz, 220Hz, 2800Hz), res=0.55)">+ lfo filter</button>
           <button class="chip" data-snip="|> lpf(cutoff=ramp(200Hz, 5200Hz), q=2.0)">+ sweep</button>
@@ -294,10 +343,16 @@
           <button class="chip" data-snip="|> transient(attack=1.0, sustain=0.0)">+ transient</button>
           <button class="chip" data-snip="|> formant(&quot;growl&quot;, mix=0.8, shift=1.0)">+ formant</button>
           <button class="chip" data-snip="|> comb(280Hz, feedback=0.75, damp=0.35, mix=0.55)">+ comb</button>
-          <button class="chip" data-snip="|> sidechain(kick, threshold=-18dB, ratio=6, release=120ms)">+ sidechain</button>
+          <button class="chip" data-snip="|> sidechain(repeat(8, 1b, kick()), threshold=-18dB, ratio=6, release=120ms)">+ sidechain</button>
           <button class="chip" data-snip="|> reverb(room=0.55, damp=0.4, mix=0.3)">+ reverb</button>
           <button class="chip" data-snip="|> seamless(crossfade=200ms)">+ seamless</button>
         </div>
+      </div>
+      <div class="draft-bar hidden" id="draft-bar">
+        <span>Unsaved edits kept:</span>
+        <select id="draft-select" aria-label="Unsaved draft to restore"></select>
+        <button id="btn-draft-restore">RESTORE</button>
+        <button id="btn-draft-discard">DISCARD</button>
       </div>
       <div class="editor-wrap">
         <div class="gutter" id="gutter">1</div>
@@ -319,6 +374,11 @@
       </div>
 
       <div class="cockpit-body">
+        <div class="card ab-bar hidden" id="ab-bar">
+          <button id="btn-ab-original" aria-pressed="false" title="Play the WAV you dropped in">A: ORIGINAL</button>
+          <button id="btn-ab-reversed" aria-pressed="true" title="Play the .sona code in the editor">B: REVERSED</button>
+          <span class="ab-note">Switches mid-playback. Meters below describe B.</span>
+        </div>
         <div id="view-live" style="display:flex;flex-direction:column;gap:12px;">
           <div class="card">
             <div class="card-title">
@@ -355,7 +415,7 @@
 
         <div class="metrics-grid">
           <div class="metric"><div class="metric-k">Integrated</div><div class="metric-v accent" id="m-lufs">—</div></div>
-          <div class="metric"><div class="metric-k">True Peak</div><div class="metric-v" id="m-peak">—</div></div>
+          <div class="metric"><div class="metric-k">Sample Peak</div><div class="metric-v" id="m-peak">—</div></div>
           <div class="metric"><div class="metric-k">Centroid</div><div class="metric-v" id="m-cent">—</div></div>
           <div class="metric"><div class="metric-k">Crest Factor</div><div class="metric-v" id="m-crest">—</div></div>
           <div class="metric"><div class="metric-k">Stereo Corr</div><div class="metric-v" id="m-corr">—</div></div>
@@ -376,7 +436,7 @@
   </div>
 </div>
 <div id="drop-overlay" class="drop-overlay hidden">
-  <div>DROP ANY .WAV FILE TO REVERSE-ENGINEER INTO .SONA CODE</div>
+  <div>DROP A .WAV TO APPROXIMATE IT AS .SONA CODE (EXPERIMENTAL)</div>
   <div style="font-size:11px;color:var(--muted)">Runs locally in native Rust DSP</div>
 </div>
 
@@ -390,6 +450,13 @@ const state = {
   audioCtx: null,
   audioBuffer: null,
   sourceNode: null,
+  baseline: null,
+  baselineVars: '{}',
+  codeSeed: null,
+  draftId: null,
+  original: null,
+  abSide: 'reversed',
+  renderJob: 0,
   gainNode: null,
   analyser: null,
   playing: false,
@@ -420,6 +487,277 @@ editor.addEventListener('keydown', (e) => {
   }
 });
 
+// ---------------------------------------------------------------------------
+// Shared Studio behavior. Keep this block identical in studio/ and web/index.html.
+// ---------------------------------------------------------------------------
+
+// 0% is a real value (mute), so never fall back with `||` here.
+function volumeFraction() {
+  const pct = Number(el('vol-slider').value);
+  return Number.isFinite(pct) ? Math.max(0, Math.min(100, pct)) / 100 : 0.5;
+}
+
+// The request's seed overrides the script's `seed N`, so the SEED box has to follow the script.
+const ENGINE_DEFAULT_SEED = 1337;
+function seedInCode(code) {
+  const m = code.match(/(?:^|;)[ \t]*seed[ \t]+(\d+)/m);
+  return m ? parseInt(m[1], 10) : null;
+}
+
+function presetText(preset) {
+  return preset.code.replace(/\r\n/g, '\n').trim() + '\n';
+}
+
+/** Replace the editor buffer. Any unsaved edits in the old buffer stay restorable. */
+function loadPatch({ name, code, seed, rate, vars, baseline, baselineVars }) {
+  saveDraftNow();
+  clearAB();
+  state.activePreset = { name };
+  state.paramValues = { ...(vars || {}) };
+  el('params-list')?.removeAttribute('data-sig');
+  el('active-title').textContent = name + '.sona';
+  editor.value = code;
+  editor.scrollTop = 0;
+  editor.scrollLeft = 0;
+  state.codeSeed = seedInCode(editor.value);
+  el('seed-input').value = Number.isInteger(seed) && seed >= 0 ? seed : (state.codeSeed ?? ENGINE_DEFAULT_SEED);
+  if ([...el('sample-rate').options].some(o => o.value === String(rate))) el('sample-rate').value = String(rate);
+  // baseline === null means "exists nowhere else" (e.g. a fresh reverse), so it is always autosaved.
+  state.baseline = baseline === undefined ? editor.value : baseline;
+  state.baselineVars = JSON.stringify(baselineVars || state.paramValues);
+  state.draftId = newDraftId();
+  updateGutter();
+  renderPresetList();
+  saveDraftNow();
+}
+
+// --- Drafts: every edited buffer is autosaved under its own id -------------
+const DRAFTS_KEY = 'sona.drafts.v1';
+const SESSION_KEY = 'sona.session.v1';
+const MAX_DRAFTS = 12;
+let memoryDrafts = []; // used when localStorage is blocked or full
+let draftTimer = null;
+
+function newDraftId() {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+}
+function readDrafts() {
+  let stored = [];
+  try {
+    const parsed = JSON.parse(localStorage.getItem(DRAFTS_KEY) || '[]');
+    if (Array.isArray(parsed)) stored = parsed.filter(d => d && typeof d.id === 'string' && typeof d.code === 'string');
+  } catch {}
+  const inMemory = new Set(memoryDrafts.map(d => d.id));
+  return [...memoryDrafts, ...stored.filter(d => !inMemory.has(d.id))].sort((a, b) => b.at - a.at);
+}
+function writeDrafts(list) {
+  const kept = list.slice(0, MAX_DRAFTS);
+  try {
+    localStorage.setItem(DRAFTS_KEY, JSON.stringify(kept));
+    memoryDrafts = [];
+  } catch {
+    memoryDrafts = kept;
+  }
+}
+function isEdited() {
+  if (editor.value.trim() === '') return false;
+  return editor.value !== state.baseline || JSON.stringify(state.paramValues) !== state.baselineVars;
+}
+function saveDraftNow() {
+  clearTimeout(draftTimer);
+  if (!state.draftId) return;
+  const edited = isEdited();
+  const all = readDrafts();
+  const mine = all.find(d => d.id === state.draftId);
+  if (edited) {
+    const draft = {
+      id: state.draftId, at: Date.now(), name: state.activePreset?.name || 'custom-patch', code: editor.value,
+      seed: parseInt(el('seed-input').value, 10), rate: el('sample-rate').value, vars: state.paramValues,
+    };
+    const content = (d) => JSON.stringify([d.code, d.seed, d.rate, d.vars]);
+    if (!mine || content(mine) !== content(draft)) writeDrafts([draft, ...all.filter(d => d.id !== draft.id)]);
+  } else if (mine) {
+    writeDrafts(all.filter(d => d.id !== state.draftId));
+  }
+  try {
+    if (edited) sessionStorage.setItem(SESSION_KEY, JSON.stringify({ id: state.draftId, url: location.href }));
+    else sessionStorage.removeItem(SESSION_KEY);
+  } catch {}
+  el('edited-tag').classList.toggle('hidden', !edited);
+  renderDraftBar();
+}
+function noteEdit() {
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(saveDraftNow, 250);
+}
+function timeAgo(ms) {
+  const min = Math.round((Date.now() - ms) / 60000);
+  if (min < 1) return 'just now';
+  if (min < 60) return `${min} min ago`;
+  return min < 1440 ? `${Math.round(min / 60)} h ago` : `${Math.round(min / 1440)} d ago`;
+}
+function renderDraftBar() {
+  const others = readDrafts().filter(d => d.id !== state.draftId);
+  const select = el('draft-select');
+  const chosen = select.value;
+  const known = new Set([...select.options].map(o => o.value));
+  select.replaceChildren(...others.map(d => new Option(`${d.name} (${timeAgo(d.at)})`, d.id)));
+  // Keep the user's pick, but jump to the newest draft when one was just added.
+  if (others.length && known.has(others[0].id) && others.some(d => d.id === chosen)) select.value = chosen;
+  el('draft-bar').classList.toggle('hidden', others.length === 0);
+}
+function restoreDraft(id) {
+  const d = readDrafts().find(x => x.id === id);
+  if (!d) return false;
+  const origin = state.presets.find(p => p.name === d.name);
+  loadPatch({ ...d, baseline: origin ? presetText(origin) : null, baselineVars: {} });
+  // The buffer now lives under a fresh id, so the old copy can go.
+  if (readDrafts().some(x => x.id === state.draftId)) removeDraft(id);
+  return true;
+}
+function removeDraft(id) {
+  writeDrafts(readDrafts().filter(d => d.id !== id));
+  renderDraftBar();
+}
+/** After a reload of the same URL, return this tab's unsaved buffer instead of the default patch. */
+function resumeSession() {
+  try {
+    const s = JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null');
+    return !!s && s.url === location.href && restoreDraft(s.id);
+  } catch {
+    return false;
+  }
+}
+editor.addEventListener('input', () => {
+  const seed = seedInCode(editor.value);
+  if (seed !== null && seed !== state.codeSeed) el('seed-input').value = seed;
+  state.codeSeed = seed;
+  noteEdit();
+});
+el('seed-input').addEventListener('input', noteEdit);
+window.addEventListener('pagehide', saveDraftNow);
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveDraftNow(); });
+window.addEventListener('storage', (e) => { if (e.key === DRAFTS_KEY) renderDraftBar(); });
+el('btn-draft-restore').onclick = () => {
+  if (restoreDraft(el('draft-select').value)) renderAndPlay(false);
+};
+el('btn-draft-discard').onclick = () => removeDraft(el('draft-select').value);
+
+// --- ORIGINAL vs REVERSED playback -----------------------------------------
+function ensureAudioCtx() {
+  if (!state.audioCtx) state.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  return state.audioCtx;
+}
+function currentBuffer() {
+  return state.abSide === 'original' && state.original ? state.original.buffer : state.audioBuffer;
+}
+function currentView() {
+  if (state.abSide === 'original' && state.original) return state.original.view;
+  const r = state.lastResult;
+  return r && { l: r.peaks_l, r: r.peaks_r, onsets: r.analysis.onsets_ms || [], durationSec: r.analysis.duration_sec };
+}
+function peaksOf(channel, bins = 300) {
+  const peaks = new Array(bins).fill(0);
+  for (let i = 0; i < channel.length; i++) {
+    const b = Math.floor((i * bins) / channel.length);
+    const v = Math.abs(channel[i]);
+    if (v > peaks[b]) peaks[b] = v;
+  }
+  return peaks;
+}
+async function decodeOriginal(wavBytes) {
+  try {
+    const buffer = await ensureAudioCtx().decodeAudioData(wavBytes.slice().buffer);
+    const left = buffer.getChannelData(0);
+    const right = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : left;
+    return { buffer, view: { l: peaksOf(left), r: peaksOf(right), onsets: [], durationSec: buffer.duration } };
+  } catch {
+    return null; // sona may read WAV encodings that this browser cannot
+  }
+}
+function showAB() {
+  const onOriginal = state.abSide === 'original';
+  el('ab-bar').classList.toggle('hidden', !state.original);
+  for (const [id, on] of [['btn-ab-original', onOriginal], ['btn-ab-reversed', !onOriginal]]) {
+    el(id).classList.toggle('active-toggle', on);
+    el(id).setAttribute('aria-pressed', String(on));
+  }
+}
+function clearAB() {
+  if (state.abSide === 'original') stopAudio();
+  state.original = null;
+  state.abSide = 'reversed';
+  showAB();
+}
+function playbackPosition() {
+  if (!state.playing) return 0;
+  const t = state.playOffset + (state.audioCtx.currentTime - state.playStartCtxTime);
+  return state.loop ? t % currentBuffer().duration : t;
+}
+/** Switch sides at the same playback position so the ear compares the same moment. */
+function playSide(side) {
+  const at = playbackPosition();
+  state.abSide = side;
+  showAB();
+  playFrom(at < currentBuffer().duration - 0.02 ? at : 0);
+}
+el('btn-ab-original').onclick = () => playSide('original');
+el('btn-ab-reversed').onclick = () => playSide('reversed');
+
+// --- DSP chips: effects belong before the mastering stage ------------------
+/** Offset of the trailing `|> normalize(...) |> limit(...)` run, or the end of the code if there is none. */
+function masteringOffset(code) {
+  // Blank out sharps (F#5), strings and comments, keeping the length, so they can't look like syntax.
+  const src = code.replace(
+    /\b[A-Ga-g]#\d|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:#|\/\/)[^\n]*/g,
+    s => ' '.repeat(s.length),
+  );
+  const pipes = [];
+  let depth = 0;
+  for (let i = 0; i < src.length; i++) {
+    if (src[i] === '(') depth++;
+    else if (src[i] === ')') depth--;
+    else if (depth === 0 && src.startsWith('|>', i)) pipes.push(i);
+  }
+  let offset = null;
+  let end = src.length;
+  for (const start of pipes.reverse()) {
+    // Master stages take flat arguments. Anything after the `)` means this pipe ends another statement.
+    if (!/^\|>\s*(?:normalize|limit)\s*(?:\([^()]*\))?[\s;]*$/.test(src.slice(start, end))) break;
+    offset = start;
+    end = start;
+  }
+  return offset ?? code.trimEnd().length;
+}
+function insertSnippet(snippet, label) {
+  // Duck against the patch's own kick when there is one.
+  const kick = editor.value.match(/^[ \t]*let[ \t]+(\w*kick\w*)/m);
+  const stage = kick ? snippet.replace('repeat(8, 1b, kick())', kick[1]) : snippet;
+  const at = masteringOffset(editor.value);
+  const mastered = at < editor.value.trimEnd().length;
+  // Pipes may already sit on their own line; reuse that line break instead of stacking another.
+  const lineStart = editor.value.lastIndexOf('\n', at - 1) + 1;
+  const ownLine = mastered && editor.value.slice(lineStart, at).trim() === '';
+  const start = ownLine ? lineStart : at;
+  const lead = ownLine ? '  ' : '\n  ';
+  const text = lead + stage + (ownLine ? '\n' : mastered ? '\n  ' : '');
+  editor.focus();
+  editor.setSelectionRange(start, start);
+  // execCommand keeps the browser's native undo history; setRangeText does not.
+  if (!document.execCommand('insertText', false, text)) {
+    editor.setRangeText(text);
+    editor.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  editor.setSelectionRange(start + lead.length, start + lead.length + stage.length);
+  const status = el('status-msg');
+  status.className = 'status-ok';
+  status.textContent = `Added ${label}${mastered ? ' before the mastering stage' : ''}. Press RENDER + PLAY to hear it.`;
+}
+document.querySelectorAll('.chip').forEach(btn => {
+  btn.onclick = () => insertSnippet(btn.dataset.snip, btn.textContent.replace('+', '').trim());
+});
+// --- end of shared block ----------------------------------------------------
+
 function base64ToBytes(b64) {
   const bin = atob(b64);
   const arr = new Uint8Array(bin.length);
@@ -434,13 +772,16 @@ async function loadPresets() {
   renderPresetList();
   const wanted = new URLSearchParams(window.location.search).get('preset');
   const initial = (wanted && state.presets.find(p => p.name === wanted)) || state.presets[0];
-  if (initial) {
+  if (resumeSession()) {
+    await renderAndPlay(false);
+  } else if (initial) {
     selectPreset(initial, false);
   }
 }
 
 function renderPresetList() {
   const list = el('preset-list');
+  const { scrollTop, scrollLeft } = list;
   list.innerHTML = '';
   const filtered = state.activeCat === 'all'
     ? state.presets
@@ -459,16 +800,13 @@ function renderPresetList() {
     btn.onclick = () => selectPreset(p, true);
     list.appendChild(btn);
   }
+  list.scrollTop = scrollTop;
+  list.scrollLeft = scrollLeft;
 }
 
 function selectPreset(preset, autoplay) {
-  state.activePreset = preset;
-  state.paramValues = {};
-  el('active-title').textContent = preset.name + '.sona';
-  editor.value = preset.code.trim() + '\n';
-  updateGutter();
-  renderPresetList();
-  renderAndPlay(autoplay);
+  loadPatch({ name: preset.name, code: presetText(preset) });
+  return renderAndPlay(autoplay);
 }
 
 function renderParamSliders(params) {
@@ -509,6 +847,7 @@ function renderParamSliders(params) {
       const n = parseFloat(inp.value);
       valEl.textContent = fmt(n);
       state.paramValues[p.name] = n + unit;
+      noteEdit();
       clearTimeout(state.paramTimer);
       state.paramTimer = setTimeout(() => renderAndPlay(true), 110);
     };
@@ -521,6 +860,7 @@ async function renderAndPlay(autoplay) {
   const status = el('status-msg');
   status.className = 'status-ok';
   status.textContent = 'Compiling DSP graph in Rust...';
+  const job = ++state.renderJob;
   const body = {
     code: editor.value,
     title: state.activePreset ? state.activePreset.name : 'CUSTOM PATCH',
@@ -536,13 +876,16 @@ async function renderAndPlay(autoplay) {
       body: JSON.stringify(body),
     });
     const data = await res.json();
+    if (job !== state.renderJob) return false; // a newer render superseded this one
     if (!res.ok) {
       status.className = 'status-err';
       status.textContent = data.error || 'Render failed';
-      return;
+      return false;
     }
 
     state.lastResult = data;
+    state.abSide = 'reversed';
+    showAB();
     const a = data.analysis;
     status.className = 'status-ok';
     status.textContent = `Compiled clean — ${a.duration_sec.toFixed(2)}s @ ${a.sample_rate} Hz`;
@@ -554,17 +897,18 @@ async function renderAndPlay(autoplay) {
     drawWaveform(0);
 
     // Decode into Web Audio buffer
-    if (!state.audioCtx) {
-      state.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    }
     const wavBytes = base64ToBytes(data.wav_base64);
-    state.audioBuffer = await state.audioCtx.decodeAudioData(wavBytes.buffer.slice(0));
+    const decoded = await ensureAudioCtx().decodeAudioData(wavBytes.buffer.slice(0));
+    if (job !== state.renderJob) return false;
+    state.audioBuffer = decoded;
     el('time-readout').textContent = `0.00s / ${state.audioBuffer.duration.toFixed(2)}s`;
 
     if (autoplay) playFrom(0);
+    return true;
   } catch (err) {
     status.className = 'status-err';
     status.textContent = 'Connection error: ' + err.message;
+    return false;
   }
 }
 
@@ -580,12 +924,13 @@ function stopAudio() {
 }
 
 async function playFrom(offsetSec) {
-  if (!state.audioBuffer || !state.audioCtx) return;
+  const buffer = currentBuffer();
+  if (!buffer || !state.audioCtx) return;
   stopAudio();
   if (state.audioCtx.state === 'suspended') await state.audioCtx.resume();
 
   const src = state.audioCtx.createBufferSource();
-  src.buffer = state.audioBuffer;
+  src.buffer = buffer;
   src.loop = state.loop;
 
   const analyser = state.audioCtx.createAnalyser();
@@ -593,14 +938,14 @@ async function playFrom(offsetSec) {
   analyser.smoothingTimeConstant = 0.78;
 
   const gainNode = state.audioCtx.createGain();
-  gainNode.gain.value = (parseInt(el('vol-slider').value, 10) || 50) / 100;
+  gainNode.gain.value = volumeFraction();
   state.gainNode = gainNode;
 
   src.connect(analyser);
   analyser.connect(gainNode);
   gainNode.connect(state.audioCtx.destination);
 
-  const clamped = Math.max(0, Math.min(offsetSec, state.audioBuffer.duration - 0.01));
+  const clamped = Math.max(0, Math.min(offsetSec, buffer.duration - 0.01));
   src.start(0, clamped);
   state.sourceNode = src;
   state.analyser = analyser;
@@ -612,7 +957,7 @@ async function playFrom(offsetSec) {
     if (state.sourceNode === src && !state.loop) {
       state.playing = false;
       drawWaveform(0);
-      el('time-readout').textContent = `0.00s / ${state.audioBuffer.duration.toFixed(2)}s`;
+      el('time-readout').textContent = `0.00s / ${buffer.duration.toFixed(2)}s`;
     }
   };
 
@@ -620,8 +965,8 @@ async function playFrom(offsetSec) {
 }
 
 function animateScope() {
-  if (!state.playing || !state.audioBuffer || !state.analyser) return;
-  const dur = state.audioBuffer.duration;
+  if (!state.playing || !currentBuffer() || !state.analyser) return;
+  const dur = currentBuffer().duration;
   let elapsed = state.playOffset + (state.audioCtx.currentTime - state.playStartCtxTime);
   if (state.loop) elapsed = elapsed % dur;
   const frac = Math.min(1, elapsed / Math.max(dur, 0.001));
@@ -647,9 +992,10 @@ function drawWaveform(playFrac) {
   ctx.moveTo(0, h * 0.75); ctx.lineTo(w, h * 0.75);
   ctx.stroke();
 
-  if (!state.lastResult) return;
-  const pl = state.lastResult.peaks_l;
-  const pr = state.lastResult.peaks_r;
+  const view = currentView();
+  if (!view) return;
+  const pl = view.l;
+  const pr = view.r;
   const n = pl.length;
   const mid = h / 2;
   const amp = h * 0.44;
@@ -666,8 +1012,8 @@ function drawWaveform(playFrac) {
   }
 
   // Onset markers
-  const onsets = state.lastResult.analysis.onsets_ms || [];
-  const durMs = Math.max(1, state.lastResult.analysis.duration_sec * 1000);
+  const onsets = view.onsets;
+  const durMs = Math.max(1, view.durationSec * 1000);
   ctx.fillStyle = '#f5b642';
   for (const ms of onsets) {
     const ox = (ms / durMs) * w;
@@ -768,41 +1114,41 @@ function updateTelemetry(a) {
 el('btn-render').onclick = () => renderAndPlay(true);
 el('btn-stop').onclick = stopAudio;
 el('vol-slider').oninput = () => {
-  const pct = parseInt(el('vol-slider').value, 10);
-  el('vol-readout').textContent = pct + '%';
-  if (state.gainNode) state.gainNode.gain.value = pct / 100;
+  el('vol-readout').textContent = Math.round(volumeFraction() * 100) + '%';
+  if (state.gainNode) state.gainNode.gain.value = volumeFraction();
 };
 
 async function reverseWavFile(file) {
   const status = el('status-msg');
   const mode = el('reverse-mode').value || 'hifi';
   status.className = 'status-ok';
+  const job = ++state.renderJob;
   status.textContent = `Reversing ${file.name} (${mode.toUpperCase()}) in native Rust...`;
   try {
-    const bytes = await file.arrayBuffer();
+    const bytes = new Uint8Array(await file.arrayBuffer());
     const res = await fetch(`/api/reverse?mode=${encodeURIComponent(mode)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/octet-stream' },
       body: bytes,
     });
     const data = await res.json();
+    if (job !== state.renderJob) return;
     if (!res.ok || data.error) {
       status.className = 'status-err';
       status.textContent = data.error || 'Reverse failed';
       return;
     }
-    state.activePreset = { name: file.name.replace(/\.wav$/i, '') + '-reversed' };
-    state.paramValues = {};
-    el('active-title').textContent = state.activePreset.name + '.sona';
-    editor.value = data.code;
-    updateGutter();
-    await renderAndPlay(true);
+    const original = await decodeOriginal(bytes);
+    if (job !== state.renderJob) return;
+    loadPatch({ name: file.name.replace(/\.wav$/i, '') + '-reversed', code: data.code, baseline: null });
+    state.original = original;
+    if (!(await renderAndPlay(true))) return;
     if (data.diff_png_base64) {
       el('proof-img').src = 'data:image/png;base64,' + data.diff_png_base64;
     }
     const pct = Number(data.comparison.overall_match_pct || 0).toFixed(1);
     status.className = 'status-ok';
-    status.textContent = `Reversed ${file.name} -> ${data.archetype} | ${pct}% match | ${data.compression_ratio}x smaller | ${data.reverse_ms.toFixed(1)} ms`;
+    status.textContent = `Reversed ${file.name} -> ${data.archetype} | similarity score ${pct}% | ${data.reverse_ms.toFixed(1)} ms | ${original ? 'compare A/B by ear' : 'this browser cannot decode the original for A/B'}`;
   } catch (err) {
     status.className = 'status-err';
     status.textContent = 'Reverse error: ' + err.message;
@@ -835,14 +1181,15 @@ el('btn-loop').onclick = () => {
 };
 el('btn-rand-seed').onclick = () => {
   el('seed-input').value = Math.floor(Math.random() * 99999);
+  noteEdit();
   renderAndPlay(true);
 };
 
 el('wave-canvas').onclick = (e) => {
-  if (!state.audioBuffer) return;
+  if (!currentBuffer()) return;
   const rect = e.target.getBoundingClientRect();
   const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-  playFrom(frac * state.audioBuffer.duration);
+  playFrom(frac * currentBuffer().duration);
 };
 
 el('btn-dl-wav').onclick = () => {
@@ -881,15 +1228,6 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
     const v = btn.dataset.view;
     el('view-live').classList.toggle('hidden', v !== 'live');
     el('view-proof').classList.toggle('hidden', v !== 'proof');
-  };
-});
-
-// Quick DSP snippet chips
-document.querySelectorAll('.chip').forEach(btn => {
-  btn.onclick = () => {
-    editor.value = editor.value.trimEnd() + '\n  ' + btn.dataset.snip + '\n';
-    updateGutter();
-    editor.focus();
   };
 });
 

@@ -1,4 +1,4 @@
-//! 16 studio-crafted built-in `.sona` presets across UI SFX, Game/Foley, and Music/Ambient.
+//! 28 studio-crafted built-in `.sona` presets across SFX, UI, Game/Foley, Music, and Ambient.
 
 pub struct Preset {
     pub name: &'static str,
@@ -14,7 +14,7 @@ pub const PRESETS: &[Preset] = &[
         category: "ui",
         description: "Crisp modern glass confirmation chime with subtle stereo shimmer",
         code: r#"# Crisp modern UI confirmation chime
-duration 0.9s
+duration 1.4s
 seed 42
 
 let root = bell(C6, decay=260ms) |> gain(-3dB)
@@ -23,6 +23,7 @@ let tick = noise(white) |> bpf(3400Hz, q=3.2) |> env(attack=1ms, decay=14ms, sus
 
 mix(root, fifth, tick)
   |> reverb(room=0.35, damp=0.45, mix=0.22)
+  |> fade(in=0ms, out=650ms)
   |> normalize(-14LUFS)
   |> limit(-1dB)
 "#,
@@ -134,12 +135,15 @@ bpm 150
 duration 1.6s
 seed 88
 
-let latch = kick(freq=190Hz, end=68Hz, decay=75ms, punch=0.5, dur=120ms) |> gain(-6dB)
-let sparkle = at(40ms, seq("C5 E5 G5 B5 E6", step=0.2b, synth=bell, gate=2.6))
+# The latch buffer spans the full duration so bells, echoes & reverb ring out
+let latch = kick(freq=190Hz, end=68Hz, decay=75ms, punch=0.5) |> gain(-6dB)
+let sparkle = at(40ms, seq("C5 E5 G5 B5", step=0.2b, synth=bell, gate=3.6))
+let top = at(360ms, bell(E6, decay=240ms, dur=1.2s) |> gain(-3dB))
 
-mix(latch, sparkle)
+mix(latch, sparkle, top)
   |> delay(time=140ms, feedback=0.28, mix=0.25, pingpong=true)
   |> reverb(room=0.6, damp=0.35, mix=0.32)
+  |> fade(in=0ms, out=700ms)
   |> normalize(-14LUFS)
   |> limit(-1dB)
 "#,
@@ -173,6 +177,7 @@ mix(zap, fizz)
         category: "game",
         description: "Classic arcade twin-note gold coin pickup",
         code: r#"# Crisp arcade gold coin pickup
+# Change `seed` for natural pickup-to-pickup variation (note timing, level & sparkle)
 duration 0.65s
 seed 19
 
@@ -181,7 +186,16 @@ let n1 = (square(B5, pw=0.35, dur=90ms) + sine(B6, dur=90ms) * 0.4)
 let n2 = at(78ms, (square(E6, pw=0.35, dur=420ms) + bell(E6, decay=320ms, dur=420ms) * 0.7)
   |> env(attack=1ms, decay=340ms, sustain=0.0, release=50ms))
 
-mix(n1, n2)
+# Seeded layers: the pitch stays put, the metal "ting" lands differently every time
+let coin1 = pattern("X", n1, step=20ms, humanize=4ms)
+let coin2 = pattern("X", n2, step=20ms, humanize=7ms)
+let ting = noise(white, dur=220ms)
+  |> bpf(5400Hz, q=4.0)
+  |> env(attack=2ms, decay=120ms, sustain=0.0)
+  |> gain(-15dB)
+let sparkle = pattern(".X", ting, step=78ms, humanize=12ms)
+
+mix(coin1, coin2, sparkle)
   |> lpf(7500Hz)
   |> reverb(room=0.25, damp=0.5, mix=0.16)
   |> normalize(-13LUFS)
@@ -239,19 +253,28 @@ mix(arp, riser)
         name: "game-footstep",
         category: "game",
         description: "Grounded gravel/stone foley footstep sequence",
-        code: r#"# Stone & gravel foley footsteps (4 steps)
-duration 0.18s
+        code: r#"# Stone & gravel foley footsteps (4 steps, every one different)
+# Change `seed` for a new walk: gravel texture, timing & weight all shift slightly
+duration 0.45s
 seed 64
 
-let heel = kick(freq=110Hz, end=48Hz, decay=42ms, punch=0.45, dur=110ms) |> lpf(340Hz)
-let crunch = at(12ms, noise(pink)
-  |> bpf(1850Hz, q=1.4)
-  |> env(attack=3ms, decay=68ms, sustain=0.0)
-  |> gain(-6dB))
-let step = mix(heel, crunch)
+let heel = kick(freq=110Hz, end=48Hz, decay=42ms, punch=0.45) |> lpf(340Hz)
+let toe = kick(freq=92Hz, end=52Hz, decay=34ms, punch=0.3) |> lpf(300Hz) |> gain(-3dB)
 
-repeat(4, 420ms, step)
+# Separate noise() calls draw fresh gravel from the seed instead of repeating one sample
+let grit1 = at(12ms, noise(pink) |> bpf(1850Hz, q=1.4) |> env(attack=3ms, decay=68ms, sustain=0.0) |> gain(-6dB))
+let grit2 = at(16ms, noise(pink) |> bpf(1620Hz, q=1.2) |> env(attack=4ms, decay=82ms, sustain=0.0) |> gain(-7dB))
+let grit3 = at(10ms, noise(pink) |> bpf(2050Hz, q=1.5) |> env(attack=3ms, decay=60ms, sustain=0.0) |> gain(-6dB))
+let grit4 = at(14ms, noise(pink) |> bpf(1740Hz, q=1.3) |> env(attack=4ms, decay=76ms, sustain=0.0) |> gain(-6.5dB))
+
+mix(
+  pattern("X...", mix(heel, grit1) |> pan(-0.12), step=420ms, humanize=14ms),
+  pattern(".X..", mix(toe, grit2) |> pan(0.12), step=420ms, humanize=14ms),
+  pattern("..X.", mix(heel, grit3) |> pan(-0.12), step=420ms, humanize=14ms),
+  pattern("...X", mix(toe, grit4) |> pan(0.12), step=420ms, humanize=14ms)
+)
   |> reverb(room=0.28, damp=0.65, mix=0.18)
+  |> fade(in=0ms, out=250ms)
   |> normalize(-15LUFS)
   |> limit(-1dB)
 "#,
@@ -560,7 +583,7 @@ mix(charge, crack, punch, plasma_tail)
         category: "sfx",
         description: "Crisp shooter kill-confirm chime (glass transient snap + rising harmonic bell)",
         code: r#"# Shooter Kill Confirm Chime (glass transient snap + rising harmonic bell)
-duration 0.85s
+duration 1.5s
 seed 88
 param root_hz = 1046.5Hz (660Hz..1760Hz)
 param shimmer = 0.45 (0.1..0.85)
@@ -570,10 +593,10 @@ let snap = mix(
   noise(pink) |> trim(0s, 35ms) |> bpf(4200Hz, q=2.2) |> env(attack=1ms, decay=18ms, sustain=0.0) |> gain(-7dB)
 ) |> transient(attack=1.2, sustain=-0.2) |> gain(-2dB)
 
-let chime1 = bell(root_hz, decay=280ms) |> trim(0s, 420ms) |> gain(-4dB)
+# Let both bells ring for the full duration: trimming them mid-decay chops the reverb tail
+let chime1 = bell(root_hz, decay=200ms) |> gain(-4dB)
 let chime2 = at(48ms,
-  bell(root_hz * 1.498, decay=420ms)
-    |> trim(0s, 620ms)
+  bell(root_hz * 1.498, decay=280ms)
     |> comb(root_hz * 1.498, feedback=0.55, damp=0.35, mix=shimmer)
     |> haas(9ms, mix=0.65)
     |> gain(-2.5dB)
@@ -584,6 +607,7 @@ let sub_thump = kick(160Hz, 58Hz, 65ms, punch=0.7) |> trim(0s, 110ms) |> gain(-8
 mix(snap, sub_thump, chime1, chime2)
   |> eq(low=1dB, mid=-1.5dB, high=2.5dB, high_freq=5200Hz)
   |> reverb(room=0.44, damp=0.38, mix=0.28)
+  |> fade(in=0ms, out=700ms)
   |> lpf(14000Hz)
   |> normalize(-13.5LUFS)
   |> limit(-1.2dB)
