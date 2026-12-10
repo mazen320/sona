@@ -112,6 +112,7 @@ mix(pad1, sub)
   |> delay(time=238ms, feedback=0.35, mix=0.25, pingpong=true)
   |> reverb(room=0.75, damp=0.4, mix=0.32)
   |> compress(threshold=-14dB, ratio=3.5, makeup=2dB)
+  |> fade(0ms, 15ms)
   |> normalize(-14LUFS)
   |> limit(-1dB)
 "#;

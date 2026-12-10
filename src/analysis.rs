@@ -22,6 +22,7 @@ pub struct AcousticReport {
     pub sample_rate: u32,
     pub frames: usize,
     pub peak_dbfs: f64,
+    pub true_peak_dbfs: f64,
     pub rms_dbfs: f64,
     pub crest_factor_db: f64,
     pub integrated_lufs: f64,
@@ -46,6 +47,7 @@ impl AcousticReport {
             ("sample_rate", Json::num(self.sample_rate as f64)),
             ("frames", Json::num(self.frames as f64)),
             ("peak_dbfs", Json::num(round2(self.peak_dbfs))),
+            ("true_peak_dbfs", Json::num(round2(self.true_peak_dbfs))),
             ("rms_dbfs", Json::num(round2(self.rms_dbfs))),
             ("crest_factor_db", Json::num(round2(self.crest_factor_db))),
             ("integrated_lufs", Json::num(round2(self.integrated_lufs))),
@@ -109,6 +111,7 @@ pub fn analyze(buf: &AudioBuffer) -> AcousticReport {
             sample_rate: buf.sample_rate,
             frames: 0,
             peak_dbfs: -120.0,
+            true_peak_dbfs: -120.0,
             rms_dbfs: -120.0,
             crest_factor_db: 0.0,
             integrated_lufs: -120.0,
@@ -177,6 +180,7 @@ pub fn analyze(buf: &AudioBuffer) -> AcousticReport {
 
     let rms = (sum_sq / n as f64).sqrt();
     let peak_dbfs = linear_to_db(peak);
+    let true_peak_dbfs = linear_to_db(estimate_true_peak(buf, peak));
     let rms_dbfs = linear_to_db(rms);
     let crest_factor_db = (peak_dbfs - rms_dbfs).max(0.0);
     let dc_offset = sum_dc / n as f64;
@@ -320,6 +324,18 @@ pub fn analyze(buf: &AudioBuffer) -> AcousticReport {
             stereo_correlation
         ));
     }
+    let tail_frames = (buf.sample_rate as usize / 100).max(1).min(n);
+    let tail_rms = stereo_rms(buf, n - tail_frames, n);
+    let end_rms = stereo_rms(buf, n - (tail_frames / 5).max(1), n);
+    let first_peak = buf.left[0].abs().max(buf.right[0].abs()) as f64;
+    let seam = (buf.left[0] - buf.left[n - 1])
+        .abs()
+        .max((buf.right[0] - buf.right[n - 1]).abs()) as f64;
+    let loop_boundary = first_peak > 0.5 * tail_rms && seam < 0.15 * tail_rms;
+    if tail_rms > 0.075 && tail_rms > 0.35 * rms && end_rms > 0.7 * tail_rms && !loop_boundary {
+        warn = true;
+        notes.push("WARN: Abrupt ending with a loud final 10 ms. Add a short fade-out.".to_string());
+    }
     if notes.is_empty() {
         let tone_desc = if spectral_centroid_hz < 500.0 {
             "warm/sub-heavy"
@@ -348,6 +364,7 @@ pub fn analyze(buf: &AudioBuffer) -> AcousticReport {
         sample_rate: buf.sample_rate,
         frames: n,
         peak_dbfs,
+        true_peak_dbfs,
         rms_dbfs,
         crest_factor_db,
         integrated_lufs,
@@ -364,6 +381,52 @@ pub fn analyze(buf: &AudioBuffer) -> AcousticReport {
         verdict,
         notes,
     }
+}
+
+fn stereo_rms(buf: &AudioBuffer, start: usize, end: usize) -> f64 {
+    let power: f64 = buf.left[start..end]
+        .iter()
+        .zip(&buf.right[start..end])
+        .map(|(&l, &r)| (l as f64).powi(2) + (r as f64).powi(2))
+        .sum();
+    (power / (2 * (end - start)) as f64).sqrt()
+}
+
+/// Estimate 4x true peak with three fractional phases of a windowed-sinc FIR.
+fn estimate_true_peak(buf: &AudioBuffer, sample_peak: f64) -> f64 {
+    const TAPS: usize = 12;
+    let phases: [[f64; TAPS]; 3] = std::array::from_fn(|phase| {
+        let mut taps = std::array::from_fn(|tap| {
+            let x = tap as f64 - 5.0 - (phase + 1) as f64 * 0.25;
+            let angle = std::f64::consts::PI * x;
+            angle.sin() / angle * (0.5 + 0.5 * (angle / 6.0).cos())
+        });
+        let sum: f64 = taps.iter().sum();
+        taps.iter_mut().for_each(|tap| *tap /= sum);
+        taps
+    });
+
+    let mut peak = sample_peak;
+    let mut samples = [[0.0; TAPS]; 2];
+    for (dest, channel) in samples.iter_mut().zip([&buf.left, &buf.right]) {
+        for (slot, &sample) in dest[6..].iter_mut().zip(channel) {
+            *slot = sample as f64;
+        }
+    }
+    for i in 0..buf.len() {
+        let next = i + 6;
+        samples[0].rotate_left(1);
+        samples[1].rotate_left(1);
+        samples[0][TAPS - 1] = buf.left.get(next).copied().unwrap_or(0.0) as f64;
+        samples[1][TAPS - 1] = buf.right.get(next).copied().unwrap_or(0.0) as f64;
+        for taps in &phases {
+            for channel in &samples {
+                let interpolated: f64 = channel.iter().zip(taps).map(|(s, c)| s * c).sum();
+                peak = peak.max(interpolated.abs());
+            }
+        }
+    }
+    peak
 }
 
 /// Simple energy-flux transient onset detector (returns up to 32 onset times in ms).
@@ -518,67 +581,100 @@ pub fn spectral_flatness(buf: &AudioBuffer) -> f64 {
     }
 }
 
-/// Compute a 2D time-frequency STFT fingerprint (16 time slices x 24 log-frequency bands = 384 cells).
-/// Prevents sweeping chirps or broadband static from cheating tonal/melodic similarity!
-fn stft_grid_fingerprint(buf: &AudioBuffer) -> [f64; 384] {
-    let mut grid = [0.0f64; 384];
+const TIME_SLICES: usize = 32;
+const FREQUENCY_BANDS: usize = 40;
+
+/// Measure aligned time-frequency power on a shared frequency axis, including
+/// separate energy totals for 3–6, 6–10, and 10–16 kHz.
+fn spectral_fingerprint(buf: &AudioBuffer) -> ([f64; TIME_SLICES * FREQUENCY_BANDS], [f64; 3]) {
+    let mut grid = [0.0; TIME_SLICES * FREQUENCY_BANDS];
+    let mut highs = [0.0; 3];
+    let mut total_power = 0.0;
     if buf.is_empty() {
-        return grid;
+        return (grid, highs);
     }
-    let mono = buf.mono_mix();
-    let fft_size = 1024usize;
-    let bins = fft_size / 2 + 1;
+    let fft_size = (buf.sample_rate as usize / 24).clamp(256, 8192).next_power_of_two();
     let window = hann_window(fft_size);
     let mut work = vec![Complex::default(); fft_size];
     let hz_per_bin = buf.sample_rate as f64 / fft_size as f64;
-    let f_min = 40.0f64;
-    let f_max = 12_000.0f64.min(buf.sample_rate as f64 * 0.48);
-    let ratio = (f_max / f_min).powf(1.0 / 24.0);
+    let log_span = (24_000.0_f64 / 20.0).ln();
+    let bands: Vec<_> = (1..=fft_size / 2)
+        .map(|bin| {
+            let hz = bin as f64 * hz_per_bin;
+            let band = (((hz / 20.0).ln() / log_span * FREQUENCY_BANDS as f64) as usize)
+                .min(FREQUENCY_BANDS - 1);
+            (bin, hz, band)
+        })
+        .take_while(|&(_, hz, _)| hz <= 24_000.0)
+        .collect();
 
-    for t in 0..16 {
-        let center = (t as f64 + 0.5) / 16.0 * mono.len() as f64;
-        let start = (center as isize - (fft_size / 2) as isize).max(0) as usize;
-        for i in 0..fft_size {
-            let s = mono.get(start + i).copied().unwrap_or(0.0) as f64;
-            work[i] = Complex::new(s * window[i], 0.0);
-        }
-        fft_in_place(&mut work);
-
-        for band in 0..24 {
-            let lo = f_min * ratio.powi(band as i32);
-            let hi = lo * ratio;
-            let b0 = ((lo / hz_per_bin).floor() as usize).clamp(1, bins - 1);
-            let b1 = ((hi / hz_per_bin).ceil() as usize).clamp(b0 + 1, bins);
-            let mut sum = 0.0;
-            for b in b0..b1 {
-                sum += work[b].mag();
+    for (slice, row) in grid.chunks_exact_mut(FREQUENCY_BANDS).enumerate() {
+        for window_index in 0..2 {
+            let fraction = (slice * 4 + window_index * 2 + 1) as f64 / (4 * TIME_SLICES) as f64;
+            let center = (fraction * buf.len() as f64) as usize;
+            for (i, (slot, &weight)) in work.iter_mut().zip(&window).enumerate() {
+                *slot = match (center + i).checked_sub(fft_size / 2) {
+                    Some(idx) if idx < buf.len() => Complex::new(
+                        buf.left[idx] as f64 * weight,
+                        buf.right[idx] as f64 * weight,
+                    ),
+                    _ => Complex::default(),
+                };
             }
-            let avg = sum / (b1 - b0).max(1) as f64;
-            // Mild power compression emphasizes true spectral peaks over broadband noise floor
-            grid[t * 24 + band] = avg.powf(0.6);
+            fft_in_place(&mut work);
+            for &(bin, hz, band) in &bands {
+                // Packing L/R into the real/imaginary inputs preserves their
+                // combined power in the sum of the mirrored bins.
+                let a = work[bin];
+                let b = work[fft_size - bin];
+                let power = a.re * a.re + a.im * a.im + b.re * b.re + b.im * b.im;
+                row[band] += power;
+                total_power += power;
+                match hz {
+                    3_000.0..6_000.0 => highs[0] += power,
+                    6_000.0..10_000.0 => highs[1] += power,
+                    10_000.0..16_000.0 => highs[2] += power,
+                    _ => {}
+                }
+            }
         }
+        row.iter_mut().for_each(|power| *power = power.powf(0.3));
     }
-    grid
+    if total_power > 0.0 {
+        highs.iter_mut().for_each(|value| *value /= total_power);
+    }
+    (grid, highs)
 }
 
-/// Compute a 32-slice normalized RMS temporal envelope profile.
-fn envelope_fingerprint(buf: &AudioBuffer) -> [f64; 32] {
-    let mut env = [0.0f64; 32];
-    let n = buf.len();
-    if n == 0 {
-        return env;
+fn envelope_fingerprint(buf: &AudioBuffer) -> [f64; 128] {
+    std::array::from_fn(|slice| {
+        let n = buf.len();
+        let start = slice * n / 128;
+        let end = ((slice + 1) * n / 128).max(start + 1).min(n);
+        if start < end { stereo_rms(buf, start, end) } else { 0.0 }
+    })
+}
+
+fn onset_similarity(reference: &[f64], candidate: &[f64]) -> f64 {
+    let count = reference.len() + candidate.len();
+    if count == 0 {
+        return 1.0;
     }
-    for (s, slot) in env.iter_mut().enumerate() {
-        let start = s * n / 32;
-        let end = ((s + 1) * n / 32).max(start + 1).min(n);
-        let mut sq = 0.0;
-        for i in start..end {
-            let m = 0.5 * (buf.left[i] as f64 + buf.right[i] as f64);
-            sq += m * m;
+    // Match distinct events in order, giving partial credit for small offsets.
+    let (mut r, mut c, mut agreement) = (0, 0, 0.0);
+    while r < reference.len() && c < candidate.len() {
+        let offset = candidate[c] - reference[r];
+        if offset.abs() < 45.0 {
+            agreement += 1.0 - offset.abs() / 45.0;
+            r += 1;
+            c += 1;
+        } else if offset < 0.0 {
+            c += 1;
+        } else {
+            r += 1;
         }
-        *slot = (sq / (end - start) as f64).sqrt();
     }
-    env
+    2.0 * agreement / count as f64
 }
 
 fn cosine_sim(a: &[f64], b: &[f64]) -> f64 {
@@ -602,31 +698,40 @@ pub fn compare(reference: &AudioBuffer, candidate: &AudioBuffer) -> CompareRepor
     let ref_rep = analyze(reference);
     let cand_rep = analyze(candidate);
 
-    let tf_sim = cosine_sim(
-        &stft_grid_fingerprint(reference),
-        &stft_grid_fingerprint(candidate),
-    ) * 100.0;
-    let env_sim =
-        cosine_sim(&envelope_fingerprint(reference), &envelope_fingerprint(candidate)) * 100.0;
+    let (ref_grid, ref_highs) = spectral_fingerprint(reference);
+    let (cand_grid, cand_highs) = spectral_fingerprint(candidate);
+    let tf_sim = cosine_sim(&ref_grid, &cand_grid).powf(1.12);
+    let hf_gap = ref_highs
+        .iter()
+        .zip(cand_highs)
+        .map(|(&r, c)| {
+            // Ignore near-inaudible residuals while measuring rolloff in each band.
+            ((r + 0.001) / (c + 0.001)).log10().abs()
+        })
+        .sum::<f64>();
+    let hf_similarity = (-0.25 * hf_gap).exp();
 
-    // Penalize tonal-vs-static noise mismatches (e.g., white noise masquerading as a musical chord)
-    let ref_flat = spectral_flatness(reference);
-    let cand_flat = spectral_flatness(candidate);
-    let tonality_gap = (ref_flat - cand_flat).abs();
-    let tonality_penalty = if tonality_gap > 0.15 {
-        ((tonality_gap - 0.15) * 85.0).min(45.0)
-    } else {
-        0.0
-    };
-
-    let spec_sim = (tf_sim - tonality_penalty).clamp(0.0, 100.0);
-    let overall = (0.68 * spec_sim + 0.32 * env_sim).clamp(0.0, 100.0);
+    let tonality_gap = (spectral_flatness(reference) - spectral_flatness(candidate)).abs();
+    let tonality_penalty = ((tonality_gap - 0.15).max(0.0) * 0.85).min(0.45);
+    let spec_sim = (tf_sim * hf_similarity - tonality_penalty).max(0.0) * 100.0;
+    let shape = cosine_sim(&envelope_fingerprint(reference), &envelope_fingerprint(candidate));
+    let attacks = onset_similarity(&ref_rep.onsets_ms, &cand_rep.onsets_ms);
+    let env_sim = shape * (0.72 + 0.28 * attacks) * 100.0;
 
     let delta_lufs = cand_rep.integrated_lufs - ref_rep.integrated_lufs;
     let delta_peak = cand_rep.peak_dbfs - ref_rep.peak_dbfs;
     let delta_centroid = cand_rep.spectral_centroid_hz - ref_rep.spectral_centroid_hz;
     let delta_dur = cand_rep.duration_sec - ref_rep.duration_sec;
     let delta_width = cand_rep.stereo_width - ref_rep.stereo_width;
+
+    let duration_ratio = ref_rep.duration_sec.min(cand_rep.duration_sec)
+        / ref_rep.duration_sec.max(cand_rep.duration_sec).max(f64::MIN_POSITIVE);
+    let loudness_similarity = (-delta_lufs.abs() / 24.0).exp();
+    let width_similarity = (-delta_width.abs()).exp();
+    let overall = (0.74 * spec_sim + 0.26 * env_sim)
+        * duration_ratio.sqrt()
+        * loudness_similarity.powf(0.35)
+        * width_similarity.powf(0.35);
 
     let mut hints = Vec::new();
     if delta_centroid > 350.0 {
@@ -652,6 +757,9 @@ pub fn compare(reference: &AudioBuffer, candidate: &AudioBuffer) -> CompareRepor
             delta_dur, ref_rep.duration_sec, cand_rep.duration_sec
         ));
     }
+    if hf_similarity < 0.8 {
+        hints.push("High-frequency energy differs across the 3–16 kHz bands.".to_string());
+    }
     if env_sim < 75.0 {
         hints.push(format!(
             "Temporal envelope differs ({:.1}% match): tune `env(a, d, s, r)` attack/decay shape or onset rhythm.",
@@ -666,7 +774,7 @@ pub fn compare(reference: &AudioBuffer, candidate: &AudioBuffer) -> CompareRepor
     }
     if hints.is_empty() {
         hints.push(format!(
-            "Close match ({:.1}% overall): spectral timbre {:.1}%, envelope {:.1}%.",
+            "Match summary ({:.1}% overall): spectral timbre {:.1}%, envelope {:.1}%.",
             overall, spec_sim, env_sim
         ));
     }

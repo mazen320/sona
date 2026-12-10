@@ -405,6 +405,9 @@ pub fn bell(sample_rate: u32, frames: usize, freq: f64, decay_sec: f64) -> Audio
         let attack = 1.0 - (-t / 0.002).exp();
         let mut s = 0.0;
         for (k, &(ratio, amp, d_mul)) in partials.iter().enumerate() {
+            if (freq * ratio).abs() >= sr * 0.48 {
+                break;
+            }
             let env = (-t / (decay_sec * d_mul)).exp();
             s += (TAU * phases[k]).sin() * amp * env;
             phases[k] = (phases[k] + (freq * ratio) / sr) % 1.0;
@@ -646,7 +649,7 @@ pub fn partials(
             continue;
         };
         let hz = base_hz * pitch;
-        if hz < 20.0 || hz >= nyquist {
+        if !(20.0..nyquist).contains(&hz) {
             continue;
         }
         let amps: Vec<f64> = amps_str

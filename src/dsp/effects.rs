@@ -277,12 +277,9 @@ pub fn pan(buf: &mut AudioBuffer, position: f64) {
     let angle = (p + 1.0) * FRAC_PI_4;
     let gl = (angle.cos() * std::f64::consts::SQRT_2) as f32;
     let gr = (angle.sin() * std::f64::consts::SQRT_2) as f32;
-    for i in 0..buf.len() {
-        let m = 0.5 * (buf.left[i] + buf.right[i]);
-        let s = 0.5 * (buf.left[i] - buf.right[i]);
-        // Preserve existing stereo while shifting image cleanly
-        buf.left[i] = (m + s) * gl * 0.7071;
-        buf.right[i] = (m - s) * gr * 0.7071;
+    for (left, right) in buf.left.iter_mut().zip(&mut buf.right) {
+        *left *= gl;
+        *right *= gr;
     }
 }
 
@@ -300,8 +297,8 @@ pub fn width(buf: &mut AudioBuffer, amount: f64) {
 /// Stereo quadrature-LFO chorus with linear-interpolated fractional delay.
 pub fn chorus(buf: &mut AudioBuffer, rate_hz: f64, depth_ms: f64, mix: f64) {
     let sr = buf.sample_rate as f64;
-    let base_delay = 0.015 * sr;
     let depth_samples = (depth_ms.clamp(0.5, 20.0) * 0.001) * sr;
+    let base_delay = (0.015 * sr).max(depth_samples + 1.0);
     let max_delay = (base_delay + depth_samples + 4.0).ceil() as usize;
     let mix = mix.clamp(0.0, 1.0) as f32;
     let dry = 1.0 - mix * 0.5;
@@ -677,56 +674,46 @@ pub fn limit(buf: &mut AudioBuffer, ceiling_db: f64) {
     }
     let ceiling = db_to_linear(ceiling_db.min(-0.05));
     let sr = buf.sample_rate as f64;
-    let lookahead = ((0.005 * sr).round() as usize).clamp(1, 512).min(n);
-
-    // Compute per-sample stereo peak
-    let mut peaks = vec![0.0f64; n];
-    for i in 0..n {
-        peaks[i] = (buf.left[i].abs().max(buf.right[i].abs()) as f64).max(1e-9);
-    }
-
-    // O(N) monotonic deque sliding-window maximum over [i, i + lookahead)
-    // so gain begins smoothly lowering BEFORE each transient arrives!
-    let mut future_max = vec![0.0f64; n];
-    let mut dq: std::collections::VecDeque<usize> = std::collections::VecDeque::with_capacity(lookahead + 1);
-    for i in (0..n).rev() {
-        while let Some(&back) = dq.back() {
-            if peaks[back] <= peaks[i] {
-                dq.pop_back();
-            } else {
-                break;
-            }
-        }
-        dq.push_back(i);
-        if let Some(&front) = dq.front() {
-            if front >= i + lookahead {
-                dq.pop_front();
-            }
-            future_max[i] = peaks[front];
-        }
-    }
-
-    // Smooth attack (reaches target over ~lookahead) and musical 65 ms release
-    let attack_coeff = (-3.0 / lookahead as f64).exp();
-    let release_coeff = (-1.0 / (0.065 * sr)).exp();
-    let mut gain = 1.0f64;
+    let lookahead = (0.005 * sr).round().max(1.0) as usize;
+    let lookahead = lookahead.min(n - 1);
+    let box_len = [lookahead / 2 + 1, lookahead.div_ceil(2) + 1];
+    let mut history = [vec![1.0; box_len[0]], vec![1.0; box_len[1]]];
+    let mut sums = box_len.map(|len| len as f64);
+    let mut peaks = std::collections::VecDeque::<(usize, f64)>::with_capacity(lookahead + 1);
+    let release = 1.0 - (-1.0 / (0.065 * sr)).exp();
+    let mut next = 0;
+    let mut gain = 1.0;
 
     for i in 0..n {
-        let target = if future_max[i] > ceiling {
-            ceiling / future_max[i]
-        } else {
-            1.0
-        };
-        if target < gain {
-            gain = attack_coeff * gain + (1.0 - attack_coeff) * target;
-        } else {
-            gain = release_coeff * gain + (1.0 - release_coeff) * target;
+        if peaks.front().is_some_and(|&(index, _)| index < i) {
+            peaks.pop_front();
         }
-        // Guarantee strict brickwall safety even on single-sample spikes
-        let inst_max = if peaks[i] > ceiling { ceiling / peaks[i] } else { 1.0 };
-        let g = gain.min(inst_max);
-        buf.left[i] = ((buf.left[i] as f64 * g).clamp(-ceiling, ceiling)) as f32;
-        buf.right[i] = ((buf.right[i] as f64 * g).clamp(-ceiling, ceiling)) as f32;
+        while next < n && next <= i + lookahead {
+            let peak = buf.left[next].abs().max(buf.right[next].abs()) as f64;
+            while peaks.back().is_some_and(|&(_, value)| value <= peak) {
+                peaks.pop_back();
+            }
+            peaks.push_back((next, peak));
+            next += 1;
+        }
+
+        // Every window feeding the two moving averages contains frame i.
+        // Their triangular smoothing therefore reaches the required gain by i.
+        let mut target = ceiling / peaks[0].1.max(ceiling);
+        for (ring, sum) in history.iter_mut().zip(&mut sums) {
+            if i == 0 {
+                ring.fill(target);
+                *sum = target * ring.len() as f64;
+            }
+            let slot = i % ring.len();
+            *sum += target - ring[slot];
+            ring[slot] = target;
+            target = *sum / ring.len() as f64;
+        }
+        gain += release * (1.0 - gain);
+        gain = gain.min(target);
+        buf.left[i] = (buf.left[i] as f64 * gain) as f32;
+        buf.right[i] = (buf.right[i] as f64 * gain) as f32;
     }
 }
 
@@ -904,6 +891,18 @@ pub fn pitch_resample(src: &AudioBuffer, ratio: f64, max_frames: usize) -> Audio
     let ratio = ratio.clamp(0.125, 8.0);
     let out_len = (((src.len() as f64) / ratio).round() as usize)
         .clamp(1, max_frames.min(crate::dsp::MAX_BUFFER_FRAMES));
+    // Two Butterworth sections form a fourth-order low-pass before decimation.
+    let mut filtered;
+    let src = if ratio > 1.0 {
+        filtered = src.clone();
+        let cutoff = 0.42 * src.sample_rate as f64 / ratio;
+        for q in [0.541_196, 1.306_563] {
+            svf_filter(&mut filtered, FilterMode::LowPass, cutoff, q);
+        }
+        &filtered
+    } else {
+        src
+    };
     let n = src.len();
     let sample_at = |ch: &[f32], pos: f64| -> f32 {
         let i1 = (pos.floor() as isize).clamp(0, n as isize - 1) as usize;
