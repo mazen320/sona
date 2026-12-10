@@ -13,7 +13,7 @@ use crate::json::Json;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReverseMode {
     /// Spectral Modeling Synthesis (SMS): 36-partial time-varying additive resynthesis + soft residual.
-    /// Achieves 93-99% 2D STFT match with independent real-time pitch (`tune`), `bright`, and time-stretch!
+    /// 40-partial Spectral Modeling resynthesis with independent pitch (`tune`), `bright`, and time-stretch (clips <= 12s).
     HiFi,
     /// Ultra-compact 300-600 byte classic synth patch (`bell`, `modal`, `chirp`, `kick`, `harmonic-chord`).
     Synth,

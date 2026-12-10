@@ -33,7 +33,7 @@ sona render --preset ui-confirm -o public/sfx/confirm.wav --png /tmp/confirm.png
 sona render -e 'bell(E6) |> reverb(room=0.4, mix=0.25) |> normalize(-14LUFS) |> limit(-1dB)' -o chime.wav
 sona render patch.sona --var pitch=520Hz --var space=0.4 -o custom.wav
 
-# Reverse-engineer ANY real WAV file into editable .sona code (90-97.5% match)
+# Experimental: reverse-synthesize a short WAV (<= 12s) into editable .sona code
 sona reverse reference.wav --mode hifi -o sound.sona --png proof.png
 sona reverse reference.wav --mode synth -o compact.sona --png proof_synth.png
 
