@@ -581,35 +581,45 @@ mix(charge, crack, punch, plasma_tail)
     Preset {
         name: "sfx-kill-confirm",
         category: "sfx",
-        description: "Crisp shooter kill-confirm chime (glass transient snap + rising harmonic bell)",
-        code: r#"# Shooter Kill Confirm Chime (glass transient snap + rising harmonic bell)
-duration 1.5s
+        description: "Visceral FPS headshot kill-confirm (hitmarker crack + sub thump + dark metallic FM sting)",
+        code: r#"# FPS Headshot Kill Confirm (hitmarker crack + chest thump + dark metallic sting)
+duration 0.95s
 seed 88
-param root_hz = 1046.5Hz (660Hz..1760Hz)
-param shimmer = 0.45 (0.1..0.85)
+param pitch = 329.6Hz (180Hz..660Hz)
+param bite = 0.72 (0.2..0.95)
 
-let snap = mix(
-  modal(root_hz * 2.0, material=glass, decay=45ms, strike=0.95) |> trim(0s, 80ms),
-  noise(pink) |> trim(0s, 35ms) |> bpf(4200Hz, q=2.2) |> env(attack=1ms, decay=18ms, sustain=0.0) |> gain(-7dB)
-) |> transient(attack=1.2, sustain=-0.2) |> gain(-2dB)
+# 1. Razor-sharp hitmarker crunch at t=0ms
+let hitmarker = mix(
+  modal(2450Hz, material=ceramic, decay=28ms, strike=0.98) |> trim(0s, 55ms),
+  noise(pink) |> trim(0s, 32ms) |> bpf(3600Hz, q=1.8) |> env(attack=0.5ms, decay=16ms, sustain=0.0) |> gain(-3dB)
+) |> transient(attack=1.45, sustain=-0.3) |> drive(1.7) |> gain(-1dB)
 
-# Let both bells ring for the full duration: trimming them mid-decay chops the reverb tail
-let chime1 = bell(root_hz, decay=200ms) |> gain(-4dB)
-let chime2 = at(48ms,
-  bell(root_hz * 1.498, decay=280ms)
-    |> comb(root_hz * 1.498, feedback=0.55, damp=0.35, mix=shimmer)
-    |> haas(9ms, mix=0.65)
-    |> gain(-2.5dB)
+# 2. Punchy chest thump
+let thump = kick(230Hz, 48Hz, 95ms, punch=1.05)
+  |> trim(0s, 145ms)
+  |> drive(1.65)
+  |> eq(low=2.5dB, mid=-2dB, high=0dB)
+  |> gain(-2.5dB)
+
+# 3. Dark lethal metallic FM stab (28ms after impact, NOT a UI bell!)
+let sting = at(28ms,
+  mix(
+    fm(pitch, ratio=1.5, index=4.6, decay=190ms) |> env(attack=2ms, decay=220ms, sustain=0.0),
+    modal(pitch * 2.0, material=metal, decay=310ms, strike=0.92) |> hpf(420Hz) |> gain(-3dB),
+    at(34ms, fm(pitch * 1.498, ratio=2.0, index=3.2, decay=160ms) |> env(attack=2ms, decay=240ms, sustain=0.0) |> gain(-4.5dB))
+  )
+    |> comb(pitch * 2.0, feedback=bite, damp=0.42, mix=0.52)
+    |> drive(1.5)
+    |> haas(10ms, mix=0.7)
+    |> gain(-3.5dB)
 )
 
-let sub_thump = kick(160Hz, 58Hz, 65ms, punch=0.7) |> trim(0s, 110ms) |> gain(-8.5dB)
-
-mix(snap, sub_thump, chime1, chime2)
-  |> eq(low=1dB, mid=-1.5dB, high=2.5dB, high_freq=5200Hz)
-  |> reverb(room=0.44, damp=0.38, mix=0.28)
-  |> fade(in=0ms, out=700ms)
-  |> lpf(14000Hz)
-  |> normalize(-13.5LUFS)
+mix(hitmarker, thump, sting)
+  |> eq(low=1.5dB, mid=2dB, high=1.5dB, mid_freq=1600Hz)
+  |> reverb(room=0.38, damp=0.48, mix=0.22)
+  |> fade(in=0ms, out=380ms)
+  |> lpf(13000Hz)
+  |> normalize(-13LUFS)
   |> limit(-1.2dB)
 "#,
     },
