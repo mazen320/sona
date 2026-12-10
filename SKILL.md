@@ -23,8 +23,11 @@ Use `sona` whenever a project needs crisp, deterministic, zero-dependency audio 
 ## Useful Commands
 
 ```bash
-# List all 20 built-in studio presets
+# List all 28 built-in studio presets
 sona presets
+
+# Compile soft + hard strike recordings into one editable <25-line Sound Machine
+sona fit --soft soft_1.wav soft_2.wav --hard hard_1.wav hard_2.wav --name metal_bowl -o bowl.sona --json
 
 # Render a preset directly to WAV + visual proof PNG + JSON report
 sona render --preset ui-confirm -o public/sfx/confirm.wav --png /tmp/confirm.png --json

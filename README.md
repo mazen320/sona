@@ -119,7 +119,19 @@ Rendering runs on the calling thread. Short effects are quick, but pre-render or
 
 ---
 
-## Experimental: Audio → Code (`sona reverse`)
+## Experimental: Audio → Code (`sona reverse`) & Sound Machines (`sona fit`)
+
+### Multi-Take Physical Sound Machines (`sona fit`)
+
+Give `sona fit` multiple recordings of a resonant object at `soft` and `hard` strike forces, and it compiles **one `<25`-line human-readable `.sona` Sound Machine** (zero embedded samples, zero frame tables) with `force`, `damping`, `size`, and `room` knobs that predicts unseen strike strengths in ~50 ms:
+
+```bash
+sona fit --soft soft_1.wav soft_2.wav --hard hard_1.wav hard_2.wav --name metal_bowl -o bowl.sona --json
+sona render bowl.sona --var force=0.5 -o predicted_medium.wav   # unseen strike strength
+sona render bowl.sona --var force=1.2 --var damping=2.0 -o damped_hard.wav
+```
+
+### Single-Clip Audio → Code (`sona reverse`)
 
 `sona reverse` takes a short WAV and writes an *approximation* of it as a `.sona` script you can edit. Treat the result as a starting point, not a copy.
 
@@ -139,6 +151,14 @@ sona compare chime.wav candidate.wav --png diff.png                  # similarit
 
 ## Connect to Coding Agents (MCP + Skill + Multi-Agent Ready)
 
+### One-Line Agent Skill Install
+
+```bash
+npx skills add mazen320/sona
+```
+
+Installs [`skills/sona/SKILL.md`](skills/sona/SKILL.md) so **Claude Code**, **Codex**, and **Cursor** know how to design cohesive Sonic Design Systems, verify renders with QA/spectrograms, compile Sound Machines via `sona fit`, and wire `sona pack` bindings straight into games or web apps.
+
 ### MCP Server (`sona mcp`)
 
 Works with **Cursor**, **Claude Code**, **Codex**, **Orca**, **OpenCode**, and any stdio MCP client (also pre-configured in [`.mcp.json`](.mcp.json)):
@@ -156,6 +176,7 @@ Works with **Cursor**, **Claude Code**, **Codex**, **Orca**, **OpenCode**, and a
 
 Exposed MCP tools:
 - `sona_render` — compiles `.sona` code or preset (with optional `vars` param overrides) → writes WAV/PNG + returns acoustic QA JSON **and inline base64 PNG spectrogram**
+- `sona_fit_machine` — **Sound Machine compiler**: fits soft/hard strike WAV takes into a `<25`-line editable physical `.sona` script (`force`/`damping`/`size`/`room`) + returns preview QA
 - `sona_reverse` — **experimental Audio → Code**: approximates a short WAV as editable `.sona` code + returns a similarity score and an inline split-screen Reference vs Reconstructed PNG
 - `sona_inspect` — analyzes any WAV file on disk + optional visual proof PNG
 - `sona_compare` — compares a candidate WAV or inline `.sona` script against a reference WAV/preset (similarity score, loudness/brightness deltas, and DSP tuning hints)
@@ -163,7 +184,7 @@ Exposed MCP tools:
 - `sona_validate` — fast syntax + semantic dry-run validation
 - `sona_dsl_reference` — concise language & mastering cheat sheet
 
-Also ships with [`SKILL.md`](SKILL.md), [`AGENTS.md`](AGENTS.md), and [`CLAUDE.md`](CLAUDE.md).
+Also ships with [`skills/sona/SKILL.md`](skills/sona/SKILL.md), [`SKILL.md`](SKILL.md), [`AGENTS.md`](AGENTS.md), and [`CLAUDE.md`](CLAUDE.md).
 
 ---
 
@@ -232,13 +253,14 @@ src/
 │   ├── effects.rs     # ZDF SVF, Moog Ladder, 3-band EQ, transient, formant, comb, haas, sidechain, FDN reverb, 5ms lookahead limiter
 │   └── fft.rs         # Radix-2 Cooley-Tukey FFT & STFT frames
 ├── dsl/               # Lexer, depth-guarded parser, param directives, memory-bounded evaluator
-├── analysis.rs        # ITU-R BS.1770 LUFS, 6-band FFT, 16x24 2D STFT comparison & QA verdict
+├── analysis.rs        # ITU-R BS.1770 LUFS, 6-band FFT, 32x40 2D STFT comparison & QA verdict
+├── machine.rs         # Multi-take physical Sound Machine fitter (`sona fit` -> <25-line .sona)
 ├── reverse.rs         # Experimental Audio -> Code (partial-tracking Hi-Fi + compact Synth modes)
 ├── pack.rs            # QA-gated sound pack compiler + TypeScript, Godot 4 & Unity C# codegen
 ├── png.rs             # Pure-Rust compressed PNG + Inferno spectrogram & split-screen compare HUD
 ├── wav.rs             # Overflow-safe PCM16, Float32, Float64 & WAVE_FORMAT_EXTENSIBLE codec
 ├── presets.rs         # 28 curated SFX, UI, Game, Music & Ambient .sona presets
-├── mcp.rs             # JSON-RPC 2.0 MCP stdio server (7 tools + inline PNG proofs)
+├── mcp.rs             # JSON-RPC 2.0 MCP stdio server (8 tools + inline PNG proofs)
 └── studio_server.rs   # Pure-Rust HTTP server + embedded studio/index.html
 crates/sona-wasm/      # Zero-dep WebAssembly target (web/index.html + web/demo.html)
 ```
