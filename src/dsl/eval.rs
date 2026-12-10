@@ -1545,6 +1545,72 @@ fn eval_stage(
             effects::eq(&mut buf, low_db, mid_db, high_db, low_hz, mid_hz, high_hz);
             Ok(buf)
         }
+        "transient" => {
+            let attack = match ea.get(0, &["attack", "punch", "atk"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.6,
+            };
+            let sustain = match ea.get(1, &["sustain", "tail", "sus"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.0,
+            };
+            effects::transient(&mut buf, attack, sustain);
+            Ok(buf)
+        }
+        "formant" => {
+            let shape = match ea.get(0, &["vowel", "shape", "mode"]) {
+                Some((Value::String(s), _)) => s.clone(),
+                _ => "growl".to_string(),
+            };
+            let mix = match ea.get(1, &["mix"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.85,
+            };
+            let shift = match ea.get(2, &["shift", "scale"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 1.0,
+            };
+            effects::formant(&mut buf, &shape, mix, shift);
+            Ok(buf)
+        }
+        "comb" => {
+            let freq = match ea.get(0, &["freq", "f", "pitch"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 220.0,
+            };
+            let fb = match ea.get(1, &["feedback", "fb"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.72,
+            };
+            let damp = match ea.get(2, &["damp", "damping"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.35,
+            };
+            let mix = match ea.get(3, &["mix"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.55,
+            };
+            effects::comb(&mut buf, freq, fb, damp, mix);
+            Ok(buf)
+        }
+        "haas" => {
+            let delay_ms = match ea.get(0, &["delay", "time", "ms"]) {
+                Some((v, sp)) => {
+                    let (n, u) = ctx.to_num(v, *sp)?;
+                    match u {
+                        Unit::None => n,
+                        _ => ctx.to_seconds(n, u) * 1000.0,
+                    }
+                }
+                None => 12.0,
+            };
+            let mix = match ea.get(1, &["mix"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.75,
+            };
+            effects::haas(&mut buf, delay_ms, mix);
+            Ok(buf)
+        }
         "tremolo" => {
             let rate = match ea.get(0, &["rate"]) {
                 Some((v, sp)) => ctx.to_hz(v, *sp)?,

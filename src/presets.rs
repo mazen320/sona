@@ -455,6 +455,255 @@ mix(sub, shimmer, stardust)
         description: "Full 36-bar (62s) 136 BPM dark acid techno track with sidechained kick rumble, 303 & dub stabs",
         code: include_str!("../examples/berlin_warehouse.sona"),
     },
+    Preset {
+        name: "aaa-cinematic-braam",
+        category: "aaa",
+        description: "Dune/Inception-style trailer horn impact with brass supersaw, formant growl & sub drop",
+        code: r#"# AAA Cinematic Trailer Braam (Dune / Inception style)
+duration 3.4s
+seed 707
+param pitch = 55Hz (36Hz..82Hz)
+param darkness = 1600Hz (450Hz..4200Hz)
+param space = 0.48 (0.15..0.75)
+
+let sub_drop = chirp(pitch * 2.2, pitch * 0.65, curve=exp)
+  |> env(attack=6ms, decay=2.2s, sustain=0.0, release=400ms)
+  |> drive(1.8)
+  |> lpf(130Hz)
+  |> gain(-2dB)
+
+let brass = mix(
+  supersaw(pitch, voices=7, detune=24, width=0.9),
+  supersaw(pitch * 1.498, voices=5, detune=18, width=0.85) |> gain(-3dB),
+  supersaw(pitch * 2.0, voices=5, detune=22, width=0.95) |> gain(-5dB)
+)
+  |> ladder(cutoff=arc(380Hz, darkness, 240Hz, pos=0.14), res=0.45)
+  |> formant("growl", mix=0.55, shift=0.78)
+  |> drive(2.1)
+  |> env(attack=35ms, decay=2.4s, sustain=0.0, release=500ms)
+  |> eq(low=2dB, mid=-2.5dB, high=2dB, mid_freq=550Hz)
+  |> gain(-2.5dB)
+
+let slam = kick(180Hz, 34Hz, 260ms, punch=1.1)
+  |> trim(0s, 360ms)
+  |> transient(attack=1.2, sustain=0.2)
+  |> gain(-3dB)
+
+let grit = noise(pink)
+  |> bpf(ramp(1800Hz, 420Hz, curve=exp), q=1.8)
+  |> env(attack=10ms, decay=1.3s, sustain=0.0, release=250ms)
+  |> comb(pitch * 2.0, feedback=0.68, damp=0.5, mix=0.45)
+  |> haas(14ms, mix=0.75)
+  |> gain(-10dB)
+
+mix(slam, sub_drop, brass, grit)
+  |> reverb(room=0.84, damp=0.42, mix=space)
+  |> hpf(26Hz)
+  |> lpf(12000Hz)
+  |> normalize(-13LUFS)
+  |> limit(-1.2dB)
+"#,
+    },
+    Preset {
+        name: "aaa-railgun-shot",
+        category: "aaa",
+        description: "Sci-fi hyper-railgun: capacitor charge -> transient crack -> sub thump -> plasma canyon tail",
+        code: r#"# AAA Sci-Fi Railgun Fire (Charge -> Crack -> Sub Thump -> Plasma Tail)
+duration 1.6s
+seed 303
+param charge_hz = 2600Hz (1200Hz..4800Hz)
+param plasma_hz = 280Hz (140Hz..620Hz)
+
+let charge = mix(
+  chirp(220Hz, charge_hz, curve=exp) |> trim(0s, 175ms) |> env(attack=95ms, decay=70ms, sustain=0.0),
+  supersaw(180Hz, voices=5, detune=30, width=0.7) |> trim(0s, 175ms) |> hpf(ramp(400Hz, 3200Hz)) |> env(attack=110ms, decay=55ms, sustain=0.0) |> gain(-8dB)
+) |> comb(520Hz, feedback=0.65, damp=0.35, mix=0.4) |> gain(-8dB)
+
+let crack = at(175ms,
+  mix(
+    noise(pink) |> trim(0s, 140ms) |> bpf(2400Hz, q=1.1) |> env(attack=1ms, decay=75ms, sustain=0.0),
+    fm(640Hz, ratio=2.7, index=6.5, decay=65ms) |> trim(0s, 110ms) |> gain(-2dB)
+  )
+    |> transient(attack=1.5, sustain=-0.3)
+    |> drive(2.4)
+    |> lpf(10500Hz)
+)
+
+let punch = at(175ms,
+  kick(240Hz, 36Hz, 210ms, punch=1.2)
+    |> trim(0s, 300ms)
+    |> drive(1.9)
+    |> eq(low=3dB, mid=-2dB, high=1dB)
+    |> gain(-1dB)
+)
+
+let plasma_tail = at(185ms,
+  noise(pink)
+    |> trim(0s, 1.3s)
+    |> bpf(ramp(3400Hz, 240Hz, curve=exp), q=1.6)
+    |> comb(plasma_hz, feedback=0.82, damp=0.45, mix=0.72)
+    |> env(attack=6ms, decay=1.0s, sustain=0.0, release=200ms)
+    |> haas(16ms, mix=0.8)
+    |> reverb(room=0.75, damp=0.45, mix=0.45)
+    |> gain(-6dB)
+)
+
+mix(charge, crack, punch, plasma_tail)
+  |> hpf(30Hz)
+  |> lpf(13500Hz)
+  |> normalize(-12.5LUFS)
+  |> limit(-1.2dB)
+"#,
+    },
+    Preset {
+        name: "aaa-kill-confirm",
+        category: "aaa",
+        description: "Valorant/Overwatch-style crisp headshot kill confirm (crystal snap + rising harmonic chime)",
+        code: r#"# AAA Shooter Kill Confirm / Headshot Chime (Valorant / Overwatch feel)
+duration 0.85s
+seed 88
+param root_hz = 1046.5Hz (660Hz..1760Hz)
+param shimmer = 0.45 (0.1..0.85)
+
+let snap = mix(
+  modal(root_hz * 2.0, material=glass, decay=45ms, strike=0.95) |> trim(0s, 80ms),
+  noise(pink) |> trim(0s, 35ms) |> bpf(4200Hz, q=2.2) |> env(attack=1ms, decay=18ms, sustain=0.0) |> gain(-7dB)
+) |> transient(attack=1.2, sustain=-0.2) |> gain(-2dB)
+
+let chime1 = bell(root_hz, decay=280ms) |> trim(0s, 420ms) |> gain(-4dB)
+let chime2 = at(48ms,
+  bell(root_hz * 1.498, decay=420ms)
+    |> trim(0s, 620ms)
+    |> comb(root_hz * 1.498, feedback=0.55, damp=0.35, mix=shimmer)
+    |> haas(9ms, mix=0.65)
+    |> gain(-2.5dB)
+)
+
+let sub_thump = kick(160Hz, 58Hz, 65ms, punch=0.7) |> trim(0s, 110ms) |> gain(-8.5dB)
+
+mix(snap, sub_thump, chime1, chime2)
+  |> eq(low=1dB, mid=-1.5dB, high=2.5dB, high_freq=5200Hz)
+  |> reverb(room=0.44, damp=0.38, mix=0.28)
+  |> lpf(14000Hz)
+  |> normalize(-13.5LUFS)
+  |> limit(-1.2dB)
+"#,
+    },
+    Preset {
+        name: "aaa-sword-clash",
+        category: "aaa",
+        description: "Sekiro/Elden Ring heavy steel parry clash (dual metallic ring + comb spark + arena reverb)",
+        code: r#"# AAA Heavy Steel Parry / Sword Clash (Sekiro / Elden Ring feel)
+duration 1.5s
+seed 404
+param steel_hz = 920Hz (520Hz..1800Hz)
+param ring = 0.78 (0.3..0.92)
+
+let spark = noise(pink)
+  |> trim(0s, 160ms)
+  |> bpf(ramp(6200Hz, 2200Hz, curve=exp), q=2.0)
+  |> env(attack=1ms, decay=95ms, sustain=0.0)
+  |> transient(attack=1.4, sustain=-0.3)
+  |> comb(steel_hz * 2.13, feedback=ring, damp=0.3, mix=0.65)
+  |> gain(-4dB)
+
+let blade_a = modal(steel_hz, material=metal, decay=780ms, strike=0.96)
+  |> hpf(480Hz)
+  |> pan(-0.22)
+  |> gain(-2.5dB)
+
+let blade_b = at(9ms,
+  modal(steel_hz * 1.37, material=metal, decay=640ms, strike=0.92)
+    |> hpf(620Hz)
+    |> comb(steel_hz * 1.5, feedback=ring * 0.85, damp=0.35, mix=0.45)
+    |> pan(0.24)
+    |> gain(-3.5dB)
+)
+
+let hilt_impact = kick(210Hz, 68Hz, 95ms, punch=0.85)
+  |> trim(0s, 140ms)
+  |> drive(1.6)
+  |> gain(-6dB)
+
+mix(spark, hilt_impact, blade_a, blade_b)
+  |> eq(low=-1dB, mid=2dB, high=2.5dB, mid_freq=2200Hz)
+  |> reverb(room=0.62, damp=0.36, mix=0.34)
+  |> lpf(13500Hz)
+  |> normalize(-13LUFS)
+  |> limit(-1.2dB)
+"#,
+    },
+    Preset {
+        name: "aaa-mech-roar",
+        category: "aaa",
+        description: "Titanfall/Doom giant mech & beast roar (dual formant growl/metal + pitch-swept FM + sub rumble)",
+        code: r#"# AAA Heavy Mech / Kaiju Roar (Formant Growl + Metallic Hydraulic Scrape + Sub)
+duration 2.4s
+seed 666
+param pitch = 78Hz (45Hz..135Hz)
+param throat = 0.85 (0.5..1.5)
+
+let growl_core = mix(
+  supersaw(pitch, voices=7, detune=32, width=0.85),
+  fm(pitch * 1.5, ratio=1.41, index=5.2, decay=1.4s) |> gain(-3dB)
+)
+  |> drive(2.6)
+  |> formant("growl", mix=0.88, shift=throat)
+  |> ladder(cutoff=arc(260Hz, 2600Hz, 320Hz, pos=0.28), res=0.52)
+  |> env(attack=85ms, decay=1.6s, sustain=0.0, release=450ms)
+
+let hydraulic = noise(pink)
+  |> bpf(arc(600Hz, 2800Hz, 420Hz, pos=0.25), q=2.4)
+  |> formant("metal", mix=0.75, shift=throat * 1.1)
+  |> comb(pitch * 2.0, feedback=0.72, damp=0.45, mix=0.55)
+  |> env(attack=60ms, decay=1.4s, sustain=0.0, release=400ms)
+  |> haas(13ms, mix=0.75)
+  |> gain(-6dB)
+
+let chest_sub = chirp(pitch * 1.3, pitch * 0.55, curve=exp)
+  |> env(attack=40ms, decay=1.8s, sustain=0.0, release=350ms)
+  |> lpf(120Hz)
+  |> gain(-4.5dB)
+
+mix(growl_core, hydraulic, chest_sub)
+  |> eq(low=2.5dB, mid=2dB, high=-1.5dB, mid_freq=750Hz)
+  |> reverb(room=0.72, damp=0.48, mix=0.38)
+  |> hpf(28Hz)
+  |> lpf(11000Hz)
+  |> normalize(-13LUFS)
+  |> limit(-1.2dB)
+"#,
+    },
+    Preset {
+        name: "aaa-apple-ui-taptic",
+        category: "aaa",
+        description: "Apple/Linear ultra-clean organic UI confirmation (warm marimba double-tap, zero hiss)",
+        code: r#"# AAA Minimal Product UI Confirmation (Apple / Linear Taptic Polish)
+duration 0.55s
+seed 12
+param base_hz = 587.33Hz (330Hz..988Hz)
+param warmth = 3200Hz (1200Hz..6500Hz)
+
+let tap1 = mix(
+  modal(base_hz, material=marimba, decay=110ms, strike=0.72) |> trim(0s, 180ms),
+  sine(base_hz * 0.5) |> trim(0s, 60ms) |> env(attack=1ms, decay=28ms, sustain=0.0) |> gain(-10dB)
+) |> transient(attack=0.45, sustain=-0.1) |> gain(-3dB)
+
+let tap2 = at(62ms,
+  mix(
+    modal(base_hz * 1.498, material=marimba, decay=220ms, strike=0.78) |> trim(0s, 360ms),
+    bell(base_hz * 1.498, decay=180ms) |> trim(0s, 300ms) |> gain(-9dB)
+  ) |> pan(0.12)
+)
+
+mix(tap1, tap2)
+  |> lpf(warmth, q=0.75)
+  |> eq(low=1.5dB, mid=-1dB, high=1dB, low_freq=180Hz)
+  |> reverb(room=0.24, damp=0.55, mix=0.16)
+  |> normalize(-15LUFS)
+  |> limit(-1.5dB)
+"#,
+    },
 ];
 
 pub fn find_preset(name: &str) -> Option<&'static Preset> {

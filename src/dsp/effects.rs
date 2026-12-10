@@ -370,13 +370,25 @@ pub fn delay(buf: &mut AudioBuffer, time_sec: f64, feedback: f64, mix: f64, ping
 }
 
 /// 4-channel Hadamard Feedback Delay Network (FDN) stereo studio reverb
-/// with mutually prime delay lengths and one-pole high-frequency damping.
+/// with 2-stage allpass input diffusion, mutually prime delay lengths, and HF damping.
 pub fn reverb(buf: &mut AudioBuffer, room: f64, damp: f64, mix: f64) {
     let sr = buf.sample_rate as f64;
     let room = room.clamp(0.05, 0.98);
     let damp = damp.clamp(0.05, 0.95) as f32;
     let mix = mix.clamp(0.0, 1.0) as f32;
     let dry = 1.0 - mix * 0.45;
+
+    // 2-stage stereo input allpass diffuser smears sharp transients into lush cinema reverb
+    let ap_l1_len = ((4.77 * 0.001 * sr) as usize).max(16);
+    let ap_l2_len = ((7.31 * 0.001 * sr) as usize).max(16);
+    let ap_r1_len = ((5.23 * 0.001 * sr) as usize).max(16);
+    let ap_r2_len = ((8.17 * 0.001 * sr) as usize).max(16);
+    let mut ap_l1 = vec![0.0f32; ap_l1_len];
+    let mut ap_l2 = vec![0.0f32; ap_l2_len];
+    let mut ap_r1 = vec![0.0f32; ap_r1_len];
+    let mut ap_r2 = vec![0.0f32; ap_r2_len];
+    let mut ap_idx = [0usize; 4];
+    let ap_g = 0.58f32;
 
     // Mutually prime delay times in ms scaled by sample rate & room size
     let base_ms = [29.7, 37.1, 41.9, 53.3];
@@ -396,12 +408,36 @@ pub fn reverb(buf: &mut AudioBuffer, room: f64, damp: f64, mix: f64) {
     ];
     let mut idx = [0usize; 4];
     let mut lp = [0.0f32; 4];
-    // Feedback gain mapped cleanly so small room = crisp slap, large room = lush tail
     let fb = (0.45 + room * 0.46) as f32;
 
     for i in 0..buf.len() {
         let in_l = buf.left[i];
         let in_r = buf.right[i];
+
+        // Diffuse L & R through 2 cascaded Schroeder allpasses before entering FDN
+        let d_l1 = ap_l1[ap_idx[0]];
+        let v_l1 = in_l + ap_g * d_l1;
+        ap_l1[ap_idx[0]] = v_l1;
+        let out_l1 = d_l1 - ap_g * v_l1;
+        ap_idx[0] = (ap_idx[0] + 1) % ap_l1_len;
+
+        let d_l2 = ap_l2[ap_idx[1]];
+        let v_l2 = out_l1 + ap_g * d_l2;
+        ap_l2[ap_idx[1]] = v_l2;
+        let diff_l = d_l2 - ap_g * v_l2;
+        ap_idx[1] = (ap_idx[1] + 1) % ap_l2_len;
+
+        let d_r1 = ap_r1[ap_idx[2]];
+        let v_r1 = in_r + ap_g * d_r1;
+        ap_r1[ap_idx[2]] = v_r1;
+        let out_r1 = d_r1 - ap_g * v_r1;
+        ap_idx[2] = (ap_idx[2] + 1) % ap_r1_len;
+
+        let d_r2 = ap_r2[ap_idx[3]];
+        let v_r2 = out_r1 + ap_g * d_r2;
+        ap_r2[ap_idx[3]] = v_r2;
+        let diff_r = d_r2 - ap_g * v_r2;
+        ap_idx[3] = (ap_idx[3] + 1) % ap_r2_len;
 
         let mut x = [0.0f32; 4];
         for c in 0..4 {
@@ -416,10 +452,10 @@ pub fn reverb(buf: &mut AudioBuffer, room: f64, damp: f64, mix: f64) {
         let h2 = 0.5 * (x[0] + x[1] - x[2] - x[3]);
         let h3 = 0.5 * (x[0] - x[1] - x[2] + x[3]);
 
-        lines[0][idx[0]] = in_l * 0.5 + h0;
-        lines[1][idx[1]] = in_r * 0.5 + h1;
-        lines[2][idx[2]] = in_l * 0.5 + h2;
-        lines[3][idx[3]] = in_r * 0.5 + h3;
+        lines[0][idx[0]] = diff_l * 0.5 + h0;
+        lines[1][idx[1]] = diff_r * 0.5 + h1;
+        lines[2][idx[2]] = diff_l * 0.5 + h2;
+        lines[3][idx[3]] = diff_r * 0.5 + h3;
 
         for c in 0..4 {
             idx[c] = (idx[c] + 1) % lens[c];
@@ -905,4 +941,146 @@ pub fn pitch_resample(src: &AudioBuffer, ratio: f64, max_frames: usize) -> Audio
     // Tiny 3 ms de-click fade at tail
     fade(&mut out, 0.001, 0.003);
     out
+}
+
+/// Dual-envelope SPL-style Transient Shaper: independently sculpts attack punch & tail sustain.
+/// `attack` in -1.0..2.0 (positive = snappy AAA impact), `sustain` in -1.0..1.5.
+pub fn transient(buf: &mut AudioBuffer, attack: f64, sustain: f64) {
+    if buf.is_empty() {
+        return;
+    }
+    let sr = buf.sample_rate as f64;
+    let atk = attack.clamp(-1.0, 2.0);
+    let sus = sustain.clamp(-1.0, 1.5);
+
+    let fast_a = (-1.0 / (0.0015 * sr)).exp();
+    let fast_r = (-1.0 / (0.025 * sr)).exp();
+    let slow_a = (-1.0 / (0.020 * sr)).exp();
+    let slow_r = (-1.0 / (0.140 * sr)).exp();
+    let gain_smooth = (-1.0 / (0.002 * sr)).exp();
+
+    let mut env_fast = 0.0f64;
+    let mut env_slow = 0.0f64;
+    let mut gain = 1.0f64;
+
+    for i in 0..buf.len() {
+        let x = buf.left[i].abs().max(buf.right[i].abs()) as f64;
+        env_fast = if x > env_fast {
+            fast_a * env_fast + (1.0 - fast_a) * x
+        } else {
+            fast_r * env_fast + (1.0 - fast_r) * x
+        };
+        env_slow = if x > env_slow {
+            slow_a * env_slow + (1.0 - slow_a) * x
+        } else {
+            slow_r * env_slow + (1.0 - slow_r) * x
+        };
+        let norm = (env_fast + env_slow + 1e-4).max(1e-4);
+        let diff = (env_fast - env_slow) / norm; // >0 = transient attack, <0 = sustain/release tail
+        let delta_db = if diff > 0.0 {
+            diff * atk * 14.0
+        } else {
+            (-diff) * sus * 10.0
+        };
+        let target = db_to_linear(delta_db.clamp(-18.0, 18.0));
+        gain = gain_smooth * gain + (1.0 - gain_smooth) * target;
+        buf.left[i] = ((buf.left[i] as f64 * gain).clamp(-2.0, 2.0)) as f32;
+        buf.right[i] = ((buf.right[i] as f64 * gain).clamp(-2.0, 2.0)) as f32;
+    }
+}
+
+/// 3-band parallel resonant Formant Filter Bank (creature roars, mechs, vocal/choral sci-fi textures).
+pub fn formant(buf: &mut AudioBuffer, shape: &str, mix: f64, shift: f64) {
+    if buf.is_empty() {
+        return;
+    }
+    let sr = buf.sample_rate as f64;
+    let nyq = sr * 0.44;
+    let mix = mix.clamp(0.0, 1.0);
+    let shift = shift.clamp(0.4, 2.5);
+
+    // (F1, F2, F3) center frequencies & Q values
+    let (f1, f2, f3, q): (f64, f64, f64, f64) = match shape.to_ascii_lowercase().as_str() {
+        "a" | "ah" => (730.0, 1090.0, 2440.0, 6.5),
+        "e" | "eh" => (530.0, 1840.0, 2480.0, 7.0),
+        "i" | "ee" => (270.0, 2290.0, 3010.0, 7.5),
+        "o" | "oh" => (570.0, 840.0, 2410.0, 6.5),
+        "u" | "oo" => (300.0, 870.0, 2240.0, 6.5),
+        "growl" | "beast" | "roar" => (340.0, 880.0, 1950.0, 5.5),
+        "metal" | "mech" | "robot" => (480.0, 1420.0, 3150.0, 9.0),
+        _ => (600.0, 1200.0, 2500.0, 6.5),
+    };
+
+    let bq1 = biquad_peaking(sr, (f1 * shift).clamp(80.0, nyq), q, 14.0);
+    let bq2 = biquad_peaking(sr, (f2 * shift).clamp(120.0, nyq), q, 12.0);
+    let bq3 = biquad_peaking(sr, (f3 * shift).clamp(200.0, nyq), q, 10.0);
+
+    let mut s1l = [0.0f64; 2];
+    let mut s1r = [0.0f64; 2];
+    let mut s2l = [0.0f64; 2];
+    let mut s2r = [0.0f64; 2];
+    let mut s3l = [0.0f64; 2];
+    let mut s3r = [0.0f64; 2];
+
+    for i in 0..buf.len() {
+        let xl = buf.left[i] as f64;
+        let xr = buf.right[i] as f64;
+        let wl = (bq1.tick(xl, &mut s1l) + bq2.tick(xl, &mut s2l) + bq3.tick(xl, &mut s3l)) * 0.28;
+        let wr = (bq1.tick(xr, &mut s1r) + bq2.tick(xr, &mut s2r) + bq3.tick(xr, &mut s3r)) * 0.28;
+        buf.left[i] = (xl * (1.0 - mix) + wl.tanh() * mix) as f32;
+        buf.right[i] = (xr * (1.0 - mix) + wr.tanh() * mix) as f32;
+    }
+}
+
+/// Damped stereo Comb Resonator: turns impacts/noise into metallic blade rings, lasers & sci-fi chimes.
+pub fn comb(buf: &mut AudioBuffer, freq_hz: f64, feedback: f64, damp: f64, mix: f64) {
+    if buf.is_empty() {
+        return;
+    }
+    let sr = buf.sample_rate as f64;
+    let fb = feedback.clamp(-0.96, 0.96);
+    let damp = damp.clamp(0.0, 0.92);
+    let mix = mix.clamp(0.0, 1.0);
+    let d_l = (sr / freq_hz.clamp(25.0, 4000.0)).round().max(4.0) as usize;
+    // Slightly detuned R delay gives natural metallic stereo shimmer
+    let d_r = ((d_l as f64) * 1.007).round().max(4.0) as usize;
+    let mut dl = vec![0.0f64; d_l];
+    let mut dr = vec![0.0f64; d_r];
+    let mut il = 0usize;
+    let mut ir = 0usize;
+    let mut lp_l = 0.0f64;
+    let mut lp_r = 0.0f64;
+
+    for i in 0..buf.len() {
+        let xl = buf.left[i] as f64;
+        let xr = buf.right[i] as f64;
+
+        let yl = dl[il];
+        lp_l = yl * (1.0 - damp) + lp_l * damp;
+        dl[il] = (xl + lp_l * fb).clamp(-4.0, 4.0);
+        il = (il + 1) % d_l;
+
+        let yr = dr[ir];
+        lp_r = yr * (1.0 - damp) + lp_r * damp;
+        dr[ir] = (xr + lp_r * fb).clamp(-4.0, 4.0);
+        ir = (ir + 1) % d_r;
+
+        buf.left[i] = (xl * (1.0 - mix * 0.5) + yl * mix * 0.75) as f32;
+        buf.right[i] = (xr * (1.0 - mix * 0.5) + yr * mix * 0.75) as f32;
+    }
+}
+
+/// Psychoacoustic Haas Stereo Widener (delays right channel 4-25 ms with gentle HF smoothing).
+pub fn haas(buf: &mut AudioBuffer, delay_ms: f64, mix: f64) {
+    if buf.is_empty() {
+        return;
+    }
+    let sr = buf.sample_rate as f64;
+    let d = ((delay_ms.clamp(2.0, 30.0) * 0.001 * sr).round() as usize).max(1);
+    let mix = mix.clamp(0.0, 1.0) as f32;
+    let orig_r = buf.right.clone();
+    for i in 0..buf.len() {
+        let delayed = if i >= d { orig_r[i - d] } else { 0.0 };
+        buf.right[i] = orig_r[i] * (1.0 - mix) + delayed * mix;
+    }
 }

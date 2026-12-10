@@ -69,7 +69,7 @@ fn test_json_roundtrip() {
 
 #[test]
 fn test_all_20_presets_compile_clean_and_pass_qa() {
-    assert_eq!(PRESETS.len(), 22);
+    assert_eq!(PRESETS.len(), 28);
     for preset in PRESETS {
         let buf = dsl::render_source(preset.code, &RenderOptions::default())
             .unwrap_or_else(|e| panic!("Preset '{}' failed: {}", preset.name, e));
@@ -639,4 +639,26 @@ seq("C5 E5 G5", step=0.5b, voice=my_bell, root=C4) |> normalize(-14LUFS) |> limi
         r_low.spectral_centroid_hz,
         r_high.spectral_centroid_hz
     );
+}
+
+#[test]
+fn test_aaa_dsp_transient_formant_comb_and_haas() {
+    let buf = dsl::render_source(
+        r#"
+duration 0.6s
+supersaw(90Hz, voices=5, detune=20, width=0.5)
+  |> transient(attack=1.2, sustain=-0.2)
+  |> formant("growl", mix=0.8, shift=0.9)
+  |> comb(240Hz, feedback=0.72, damp=0.4, mix=0.5)
+  |> haas(12ms, mix=0.75)
+  |> normalize(-14LUFS)
+  |> limit(-1.2dB)
+"#,
+        &RenderOptions::default(),
+    )
+    .expect("AAA DSP chain renders clean");
+    let report = analysis::analyze(&buf);
+    assert_eq!(report.verdict, "pass");
+    assert_eq!(report.clipping_samples, 0);
+    assert!(report.stereo_width > 0.15, "haas should produce stereo width");
 }

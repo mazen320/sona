@@ -99,6 +99,10 @@ pub fn dsl_reference() -> &'static str {
 - `fade(in=10ms, out=50ms)`
 - `lpf(cutoff, q=0.707)` / `hpf(...)` / `bpf(...)` / `notch(...)` (ZDF SVF)
 - `eq(low=0dB, mid=0dB, high=0dB, low_freq=140Hz, mid_freq=1000Hz, high_freq=6500Hz)` — 3-band RBJ parametric EQ
+- `transient(attack=0.6, sustain=0.0)`       — dual-envelope SPL-style transient punch shaper
+- `formant("a"|"e"|"i"|"o"|"u"|"growl"|"metal", mix=0.85, shift=1.0)` — 3-band resonant formant bank
+- `comb(freq=220Hz, feedback=0.72, damp=0.35, mix=0.55)` — damped stereo metallic comb resonator
+- `haas(delay=12ms, mix=0.75)`               — psychoacoustic Haas stereo widener
 - `ladder(cutoff, res=0.45)`                 — 4-pole Moog-style nonlinear LPF
 - `drive(amount=2.0)`                        — warm analog tanh saturation
 - `bitcrush(bits=8, rate=11025Hz)`           — retro quantization & decimation
