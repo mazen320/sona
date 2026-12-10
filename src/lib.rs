@@ -6,6 +6,7 @@ pub mod analysis;
 pub mod dsl;
 pub mod dsp;
 pub mod json;
+pub mod machine;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod mcp;
 #[cfg(not(target_arch = "wasm32"))]

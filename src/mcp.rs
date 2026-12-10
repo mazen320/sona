@@ -8,6 +8,7 @@ use std::path::Path;
 use crate::analysis;
 use crate::dsl::{self, RenderOptions};
 use crate::json::{self, Json, base64_encode};
+use crate::machine::{self, FitOptions};
 use crate::png;
 use crate::presets::{PRESETS, find_preset};
 use crate::reverse::{self, ReverseMode, ReverseOptions};
@@ -140,6 +141,7 @@ fn call_tool(name: &str, args: &Json) -> Json {
         "sona_inspect" => tool_inspect(args),
         "sona_compare" => tool_compare(args),
         "sona_reverse" => tool_reverse(args),
+        "sona_fit_machine" => tool_fit_machine(args),
         "sona_presets" => tool_presets(args),
         "sona_validate" => tool_validate(args),
         "sona_dsl_reference" => tool_text(dsl::dsl_reference(), false),
@@ -435,6 +437,99 @@ fn tool_reverse(args: &Json) -> Json {
     Json::obj([("content", Json::Array(content)), ("isError", Json::Bool(false))])
 }
 
+fn tool_fit_machine(args: &Json) -> Json {
+    let read_paths = |key: &str| -> Result<Vec<String>, String> {
+        let Some(val) = args.get(key) else {
+            return Ok(Vec::new());
+        };
+        match val {
+            Json::Array(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    let s = item
+                        .as_str()
+                        .ok_or_else(|| format!("All entries in '{}' must be file path strings", key))?;
+                    out.push(s.to_string());
+                }
+                Ok(out)
+            }
+            Json::String(s) => Ok(vec![s.clone()]),
+            _ => Err(format!("'{}' must be an array of WAV file paths", key)),
+        }
+    };
+
+    let soft_paths = match read_paths("soft_wavs") {
+        Ok(v) if !v.is_empty() => v,
+        Ok(_) => return tool_text("Provide at least one path in 'soft_wavs'", true),
+        Err(e) => return tool_text(&e, true),
+    };
+    let hard_paths = match read_paths("hard_wavs") {
+        Ok(v) => v,
+        Err(e) => return tool_text(&e, true),
+    };
+
+    let load_all = |paths: &[String]| -> Result<Vec<crate::dsp::AudioBuffer>, String> {
+        let mut bufs = Vec::with_capacity(paths.len());
+        for p in paths {
+            let bytes = fs::read(p).map_err(|e| format!("Failed to read '{}': {}", p, e))?;
+            let buf = wav::decode_wav(&bytes)
+                .map_err(|e| format!("Failed to decode WAV '{}': {}", p, e))?;
+            bufs.push(buf);
+        }
+        Ok(bufs)
+    };
+
+    let soft_bufs = match load_all(&soft_paths) {
+        Ok(v) => v,
+        Err(e) => return tool_text(&e, true),
+    };
+    let hard_bufs = match load_all(&hard_paths) {
+        Ok(v) => v,
+        Err(e) => return tool_text(&e, true),
+    };
+
+    let opts = FitOptions {
+        label: args
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("object")
+            .to_string(),
+        duration_sec: args.get("duration_sec").and_then(|v| v.as_f64()),
+        max_modes: args
+            .get("max_modes")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as usize)
+            .unwrap_or(8),
+    };
+
+    let res = match machine::fit_sound_machine(&soft_bufs, &hard_bufs, &opts) {
+        Ok(r) => r,
+        Err(e) => return tool_text(&e, true),
+    };
+
+    if let Some(out_path) = args.get("output_sona").and_then(|v| v.as_str()) {
+        if let Some(parent) = Path::new(out_path).parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = fs::create_dir_all(parent);
+            }
+        }
+        if let Err(e) = fs::write(out_path, &res.code) {
+            return tool_text(&format!("Failed writing '{}': {}", out_path, e), true);
+        }
+    }
+
+    let preview_qa = match dsl::render_source(&res.code, &RenderOptions::default()) {
+        Ok(buf) => analysis::analyze(&buf).to_json(),
+        Err(e) => return tool_text(&format!("Preview render failed: {}", e), true),
+    };
+
+    let payload = Json::obj([
+        ("fit", res.to_json()),
+        ("preview_qa", preview_qa),
+    ]);
+    tool_text(&payload.to_pretty_string(), false)
+}
+
 fn tool_presets(args: &Json) -> Json {
     if let Some(name) = args.get("name").and_then(|v| v.as_str()) {
         return match find_preset(name) {
@@ -606,6 +701,31 @@ fn tools_schema() -> Json {
                             ("output_png", Json::obj([("type", Json::str("string")), ("description", Json::str("Optional path to save split-screen Reference vs Reconstructed PNG"))])),
                             ("max_iters", Json::obj([("type", Json::str("integer")), ("description", Json::str("Optimization budget (default 48)"))])),
                             ("include_proof_image", Json::obj([("type", Json::str("boolean")), ("description", Json::str("Return inline split-screen spectrogram PNG (default true)"))])),
+                        ]),
+                    ),
+                ]),
+            ),
+        ]),
+        Json::obj([
+            ("name", Json::str("sona_fit_machine")),
+            (
+                "description",
+                Json::str("Multi-take physical Sound Machine fitter ('5 Sounds In -> 1 Sound Machine Out'): compiles soft and hard strike WAV recordings into a single <25-line human-readable `.sona` script with shared modal resonances and editable force/damping/size/room controls."),
+            ),
+            (
+                "inputSchema",
+                Json::obj([
+                    ("type", Json::str("object")),
+                    ("required", Json::arr([Json::str("soft_wavs")])),
+                    (
+                        "properties",
+                        Json::obj([
+                            ("soft_wavs", Json::obj([("type", Json::str("array")), ("items", Json::obj([("type", Json::str("string"))])), ("description", Json::str("Paths to soft (or primary) strike WAV takes"))])),
+                            ("hard_wavs", Json::obj([("type", Json::str("array")), ("items", Json::obj([("type", Json::str("string"))])), ("description", Json::str("Optional paths to hard strike WAV takes to learn velocity response"))])),
+                            ("name", Json::obj([("type", Json::str("string")), ("description", Json::str("Label for the compiled Sound Machine (default 'object')"))])),
+                            ("max_modes", Json::obj([("type", Json::str("integer")), ("description", Json::str("Maximum resonant modes to extract (1-8, default 8)"))])),
+                            ("duration_sec", Json::obj([("type", Json::str("number")), ("description", Json::str("Output script duration in seconds (default 1.2)"))])),
+                            ("output_sona", Json::obj([("type", Json::str("string")), ("description", Json::str("Optional path to write the compiled .sona script"))])),
                         ]),
                     ),
                 ]),

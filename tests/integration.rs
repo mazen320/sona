@@ -211,7 +211,7 @@ fn test_mcp_protocol_initialize_list_and_render() {
         Some(json::Json::Array(a)) => a,
         _ => panic!("expected tools array"),
     };
-    assert_eq!(tool_arr.len(), 7);
+    assert_eq!(tool_arr.len(), 8);
 
     // 3. tools/call sona_render with inline PNG proof
     let render = mcp::handle_jsonrpc_line(
@@ -804,3 +804,87 @@ fn test_limiter_ramps_into_isolated_peak_at_high_sample_rate() {
     assert_eq!(buf.left[100], 0.25);
     assert!(buf.left[transient - 800] < 0.249, "attack should start 5 ms out");
 }
+
+#[test]
+fn test_fit_sound_machine_predicts_unseen_strike() {
+    use sona::machine::{FitOptions, fit_sound_machine};
+
+    // Synthesize a 3-mode resonant metal bowl independently at soft (v=0.25), medium (v=0.5), hard (v=1.0)
+    let sr = 48_000u32;
+    let frames = (sr as f64 * 1.2) as usize;
+    let synth_take = |force: f64| -> AudioBuffer {
+        let modes = [
+            (440.0, 0.30, 0.25 + 0.55 * force),
+            (710.0, 0.20, 0.10 + 0.35 * force),
+            (1130.0, 0.14, 0.03 + 0.20 * force),
+        ];
+        let mut mono = vec![0.0f32; frames];
+        let lead = 480usize; // 10ms silence lead-in
+        for i in lead..frames {
+            let t = (i - lead) as f64 / sr as f64;
+            let attack = (t / (0.0012 - 0.0004 * force)).min(1.0);
+            let mut sum = 0.0;
+            for &(hz, tau, amp) in &modes {
+                sum += amp * attack * (-t / tau).exp() * (2.0 * std::f64::consts::PI * hz * t).sin();
+            }
+            mono[i] = (sum * 0.6) as f32;
+        }
+        AudioBuffer::from_mono(sr, mono)
+    };
+
+    let soft = vec![synth_take(0.0), synth_take(0.05)];
+    let hard = vec![synth_take(0.95), synth_take(1.0)];
+    let held_out_medium = synth_take(0.5);
+
+    let fit = fit_sound_machine(
+        &soft,
+        &hard,
+        &FitOptions {
+            label: "test_bowl".to_string(),
+            ..FitOptions::default()
+        },
+    )
+    .expect("fit sound machine");
+
+    assert!(fit.line_count < 25, "expected <25 readable lines, got {}", fit.line_count);
+    assert!(!fit.code.contains("partials("), "must not embed partials() tables");
+    assert!(!fit.code.contains("residual("), "must not embed residual() tables");
+    assert!(fit.modes.len() >= 3, "expected at least 3 recovered modes");
+
+    // Verify all 3 fundamental modal frequencies are recovered within 3 Hz
+    for expected_hz in [440.0, 710.0, 1130.0] {
+        let best_err = fit
+            .modes
+            .iter()
+            .map(|m| (m.hz - expected_hz).abs())
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            best_err < 3.0,
+            "mode {} Hz not accurately recovered (closest error {:.2} Hz, modes={:?})",
+            expected_hz,
+            best_err,
+            fit.modes.iter().map(|m| m.hz).collect::<Vec<_>>()
+        );
+    }
+
+    // Render predicted unseen medium strike at force=0.5 and verify strict QA + high match
+    let predicted = dsl::render_source(
+        &fit.code,
+        &RenderOptions {
+            vars: vec![("force".to_string(), "0.5".to_string())],
+            ..RenderOptions::default()
+        },
+    )
+    .expect("render predicted strike");
+    let qa = analysis::analyze(&predicted);
+    assert_eq!(qa.verdict, "pass", "QA failed: {:?}", qa.notes);
+    assert_eq!(qa.clipping_samples, 0);
+
+    let cmp = analysis::compare(&held_out_medium, &predicted);
+    assert!(
+        cmp.overall_match_pct >= 55.0,
+        "predicted medium strike match too low: {:.1}%",
+        cmp.overall_match_pct
+    );
+}
+

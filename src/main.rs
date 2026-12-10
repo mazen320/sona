@@ -10,6 +10,7 @@ use std::time::Instant;
 use sona::analysis;
 use sona::dsl::{self, RenderOptions};
 use sona::json::Json;
+use sona::machine::{self, FitOptions};
 use sona::mcp;
 use sona::pack::{self, PackOptions};
 use sona::png;
@@ -37,6 +38,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "inspect" => cmd_inspect(&args[1..]),
         "compare" => cmd_compare(&args[1..]),
         "reverse" => cmd_reverse(&args[1..]),
+        "fit" => cmd_fit(&args[1..]),
         "mutate" => cmd_mutate(&args[1..]),
         "presets" => cmd_presets(&args[1..]),
         "check" => cmd_check(&args[1..]),
@@ -855,6 +857,151 @@ fn cmd_watch(args: &[String]) -> Result<(), String> {
     }
 }
 
+fn cmd_fit(args: &[String]) -> Result<(), String> {
+    let mut soft_paths: Vec<String> = Vec::new();
+    let mut hard_paths: Vec<String> = Vec::new();
+    let mut out_sona: Option<String> = None;
+    let mut out_wav: Option<String> = None;
+    let mut label = "object".to_string();
+    let mut max_modes = 8usize;
+    let mut duration_sec: Option<f64> = None;
+    let mut json_out = false;
+
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--soft" | "-s" => {
+                i += 1;
+                while i < args.len() && !args[i].starts_with('-') {
+                    soft_paths.push(args[i].clone());
+                    i += 1;
+                }
+                continue;
+            }
+            "--hard" | "-H" => {
+                i += 1;
+                while i < args.len() && !args[i].starts_with('-') {
+                    hard_paths.push(args[i].clone());
+                    i += 1;
+                }
+                continue;
+            }
+            "-o" | "--out" => {
+                i += 1;
+                out_sona = Some(args.get(i).ok_or("Missing argument for -o")?.clone());
+            }
+            "--wav" => {
+                i += 1;
+                out_wav = Some(args.get(i).ok_or("Missing argument for --wav")?.clone());
+            }
+            "--name" | "-n" => {
+                i += 1;
+                label = args.get(i).ok_or("Missing argument for --name")?.clone();
+            }
+            "--modes" => {
+                i += 1;
+                let s = args.get(i).ok_or("Missing argument for --modes")?;
+                max_modes = s
+                    .parse()
+                    .map_err(|_| format!("Invalid --modes '{}'", s))?;
+            }
+            "--duration" => {
+                i += 1;
+                let s = args.get(i).ok_or("Missing argument for --duration")?;
+                duration_sec = Some(
+                    s.trim_end_matches('s')
+                        .parse()
+                        .map_err(|_| format!("Invalid --duration '{}'", s))?,
+                );
+            }
+            "--json" => json_out = true,
+            flag if flag.starts_with('-') => {
+                return Err(format!("Unknown flag '{}' in fit", flag));
+            }
+            pos => {
+                soft_paths.push(pos.to_string());
+            }
+        }
+        i += 1;
+    }
+
+    if soft_paths.is_empty() {
+        return Err(
+            "Usage: sona fit --soft <soft1.wav...> [--hard <hard1.wav...>] [-o machine.sona] [--name label] [--json]"
+                .to_string(),
+        );
+    }
+
+    let load_wavs = |paths: &[String]| -> Result<Vec<sona::dsp::AudioBuffer>, String> {
+        let mut out = Vec::with_capacity(paths.len());
+        for p in paths {
+            let bytes = fs::read(p).map_err(|e| format!("Failed to read '{}': {}", p, e))?;
+            let buf = wav::decode_wav(&bytes)
+                .map_err(|e| format!("Failed to decode WAV '{}': {}", p, e))?;
+            out.push(buf);
+        }
+        Ok(out)
+    };
+
+    let t0 = Instant::now();
+    let soft_bufs = load_wavs(&soft_paths)?;
+    let hard_bufs = load_wavs(&hard_paths)?;
+    let opts = FitOptions {
+        label,
+        duration_sec,
+        max_modes,
+    };
+    let res = machine::fit_sound_machine(&soft_bufs, &hard_bufs, &opts)?;
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    let preview_buf = dsl::render_source(&res.code, &RenderOptions::default())?;
+    let preview_qa = analysis::analyze(&preview_buf);
+
+    if let Some(ref p) = out_sona {
+        if let Some(parent) = Path::new(p).parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+        }
+        fs::write(p, &res.code).map_err(|e| format!("Failed to write '{}': {}", p, e))?;
+    }
+    if let Some(ref p) = out_wav {
+        if let Some(parent) = Path::new(p).parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+        }
+        let wav_bytes = wav::encode_wav(&preview_buf, WavFormat::Pcm16);
+        fs::write(p, wav_bytes).map_err(|e| format!("Failed to write '{}': {}", p, e))?;
+    }
+
+    if json_out {
+        let out = Json::obj([
+            ("elapsed_ms", Json::num((elapsed_ms * 10.0).round() / 10.0)),
+            ("fit", res.to_json()),
+            ("preview_qa", preview_qa.to_json()),
+        ]);
+        println!("{}", out.to_pretty_string());
+    } else {
+        println!(
+            "Fitted Sound Machine '{}' from {} soft + {} hard take(s) -> {} mode(s), {} lines in {:.1}ms (QA: {})",
+            opts.label,
+            res.soft_take_count,
+            res.hard_take_count,
+            res.modes.len(),
+            res.line_count,
+            elapsed_ms,
+            preview_qa.verdict.to_uppercase()
+        );
+        if let Some(p) = out_sona {
+            println!("Wrote {}", p);
+        } else {
+            println!("\n{}", res.code);
+        }
+    }
+    Ok(())
+}
+
 fn cmd_studio(args: &[String]) -> Result<(), String> {
     let mut host = "127.0.0.1".to_string();
     let mut port = 4410u16;
@@ -884,6 +1031,7 @@ fn print_help() {
 USAGE:
   sona render <file.sona | -e "code" | --preset NAME> [-o out.wav] [--png proof.png] [--var k=v] [--rate 48000] [--seed N] [--json]
   sona reverse <input.wav> [--mode hifi|synth] [-o out.sona] [--wav rec.wav] [--png diff.png] [--iters 48] [--json]
+  sona fit --soft <soft.wav...> [--hard <hard.wav...>] [-o machine.sona] [--wav preview.wav] [--name label] [--json]
   sona mutate <patch.sona> [--count 6] [-o out_dir] [--png]
   sona inspect <file.wav> [--png proof.png] [--json]
   sona compare <reference.wav> <candidate.wav> [--png diff.png] [--json]
