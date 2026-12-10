@@ -262,6 +262,7 @@ fn handle_api_reverse(stream: &mut TcpStream, body: &[u8], query: &str) -> Resul
         &ReverseOptions {
             mode,
             max_iters: 48,
+            effort: 0.25,
             label: "studio-upload.wav".to_string(),
         },
     ) {

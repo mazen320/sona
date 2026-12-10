@@ -232,6 +232,7 @@ pub extern "C" fn sona_reverse_mode(wav_ptr: *const u8, wav_len: usize, mode_fla
         &ReverseOptions {
             mode,
             max_iters: 42,
+            effort: 0.25,
             label: "dropped.wav".to_string(),
         },
     ) {

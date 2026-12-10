@@ -60,12 +60,12 @@ pub fn dsl_reference() -> &'static str {
 - Loudness/Gain: `-6dB`, `-14LUFS`, `50%`, or linear floats (`0.5`)
 
 ## Generators
-- `sine(freq, phase=0)`                      — pure sine oscillator
-- `saw(freq)`                                — anti-aliased PolyBLEP sawtooth
+- `sine(freq|curve, phase=0)`                — pure sine oscillator (supports `ramp`/`arc`/`lfo` pitch curves)
+- `saw(freq|curve)`                          — anti-aliased PolyBLEP sawtooth (supports pitch curves)
 - `supersaw(freq, voices=7, detune=18, width=0.85)` — JP-8000 stereo detuned supersaw stack
 - `sub(freq)`                                — clean punchy analog sub bass
-- `square(freq, pw=0.5)` / `pulse(...)`      — anti-aliased PolyBLEP pulse
-- `tri(freq)`                                — anti-aliased triangle
+- `square(freq|curve, pw=0.5)` / `pulse(...)` — anti-aliased PolyBLEP pulse (supports pitch curves)
+- `tri(freq|curve)`                          — anti-aliased triangle (supports pitch curves)
 - `noise(white | pink | brown)`              — stereo decorrelated noise
 - `fm(carrier, ratio=2, index=3, decay=0.3s)`— phase-modulation FM synth
 - `pluck(note|freq, decay=0.993, bright=0.7)`— Karplus-Strong physical string
@@ -75,6 +75,7 @@ pub fn dsl_reference() -> &'static str {
 - `hat(decay=55ms, metallic=0.8)`            — TR-808 6-osc metallic hi-hat
 - `bell(freq|note, decay=450ms)`             — harmonic chime/bell
 - `modal(freq|note, material=wood|glass|ceramic|metal|marimba|stone, decay=250ms, strike=0.7)` — physical modal resonator
+- `modes(base, ratios="1,2.76,5.4", decays="0.6,0.4,0.2", amps="1,0.5,0.25", decay=1.0, attack=1ms, spread=0.15)` / `resonator` — custom inharmonic mode bank (Nyquist-safe)
 - `pad("Cmaj7", detune=12, voices=4)`        — lush stereo chord pad
 - `partials(spec, pitch=1.0, bright=1.0, width=0.35)` — 40-partial Spectral Modeling additive synth (emitted by `sona reverse --mode hifi`)
 - `residual(env_spec)`                       — stochastic transient/breath residual layer paired with `partials()`

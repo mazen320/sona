@@ -387,41 +387,55 @@ fn eval_call(ctx: &mut EvalContext, name: &str, ea: &EvalArgs, span: Span) -> Re
 
     match name {
         "sine" => {
-            let freq = match ea.get(0, &["freq", "note", "f"]) {
-                Some((v, sp)) => ctx.to_hz(v, *sp)?,
-                None => 440.0,
-            };
             let phase = match ea.get(1, &["phase"]) {
                 Some((v, sp)) => ctx.to_num(v, *sp)?.0,
                 None => 0.0,
             };
-            Ok(Value::Audio(generators::sine(sr, frames, freq, phase)))
+            match ea.get(0, &["freq", "note", "f"]) {
+                Some((Value::Curve(c), _)) => {
+                    Ok(Value::Audio(generators::sine_mod(sr, frames, c, phase)))
+                }
+                Some((v, sp)) => Ok(Value::Audio(generators::sine(
+                    sr,
+                    frames,
+                    ctx.to_hz(v, *sp)?,
+                    phase,
+                ))),
+                None => Ok(Value::Audio(generators::sine(sr, frames, 440.0, phase))),
+            }
         }
-        "saw" => {
-            let freq = match ea.get(0, &["freq", "note", "f"]) {
-                Some((v, sp)) => ctx.to_hz(v, *sp)?,
-                None => 220.0,
-            };
-            Ok(Value::Audio(generators::saw(sr, frames, freq)))
-        }
+        "saw" => match ea.get(0, &["freq", "note", "f"]) {
+            Some((Value::Curve(c), _)) => Ok(Value::Audio(generators::saw_mod(sr, frames, c))),
+            Some((v, sp)) => Ok(Value::Audio(generators::saw(sr, frames, ctx.to_hz(v, *sp)?))),
+            None => Ok(Value::Audio(generators::saw(sr, frames, 220.0))),
+        },
         "square" | "pulse" => {
-            let freq = match ea.get(0, &["freq", "note", "f"]) {
-                Some((v, sp)) => ctx.to_hz(v, *sp)?,
-                None => 220.0,
-            };
             let pw = match ea.get(1, &["pw", "width", "duty"]) {
                 Some((v, sp)) => ctx.to_num(v, *sp)?.0,
                 None => 0.5,
             };
-            Ok(Value::Audio(generators::pulse(sr, frames, freq, pw)))
+            match ea.get(0, &["freq", "note", "f"]) {
+                Some((Value::Curve(c), _)) => {
+                    Ok(Value::Audio(generators::pulse_mod(sr, frames, c, pw)))
+                }
+                Some((v, sp)) => Ok(Value::Audio(generators::pulse(
+                    sr,
+                    frames,
+                    ctx.to_hz(v, *sp)?,
+                    pw,
+                ))),
+                None => Ok(Value::Audio(generators::pulse(sr, frames, 220.0, pw))),
+            }
         }
-        "tri" | "triangle" => {
-            let freq = match ea.get(0, &["freq", "note", "f"]) {
-                Some((v, sp)) => ctx.to_hz(v, *sp)?,
-                None => 220.0,
-            };
-            Ok(Value::Audio(generators::triangle(sr, frames, freq)))
-        }
+        "tri" | "triangle" => match ea.get(0, &["freq", "note", "f"]) {
+            Some((Value::Curve(c), _)) => Ok(Value::Audio(generators::triangle_mod(sr, frames, c))),
+            Some((v, sp)) => Ok(Value::Audio(generators::triangle(
+                sr,
+                frames,
+                ctx.to_hz(v, *sp)?,
+            ))),
+            None => Ok(Value::Audio(generators::triangle(sr, frames, 220.0))),
+        },
         "noise" => {
             let color = match ea.get(0, &["color", "type"]) {
                 Some((Value::String(s), _)) => match s.to_ascii_lowercase().as_str() {
@@ -434,10 +448,6 @@ fn eval_call(ctx: &mut EvalContext, name: &str, ea: &EvalArgs, span: Span) -> Re
             Ok(Value::Audio(generators::noise(sr, frames, color, &mut ctx.rng)))
         }
         "fm" => {
-            let carrier = match ea.get(0, &["carrier", "freq", "note"]) {
-                Some((v, sp)) => ctx.to_hz(v, *sp)?,
-                None => 440.0,
-            };
             let ratio = match ea.get(1, &["ratio", "mod"]) {
                 Some((v, sp)) => ctx.to_num(v, *sp)?.0,
                 None => 2.0,
@@ -453,9 +463,22 @@ fn eval_call(ctx: &mut EvalContext, name: &str, ea: &EvalArgs, span: Span) -> Re
                 }
                 None => 0.35,
             };
-            Ok(Value::Audio(generators::fm(
-                sr, frames, carrier, ratio, index, mod_decay,
-            )))
+            match ea.get(0, &["carrier", "freq", "note"]) {
+                Some((Value::Curve(c), _)) => Ok(Value::Audio(generators::fm_mod(
+                    sr, frames, c, ratio, index, mod_decay,
+                ))),
+                Some((v, sp)) => Ok(Value::Audio(generators::fm(
+                    sr,
+                    frames,
+                    ctx.to_hz(v, *sp)?,
+                    ratio,
+                    index,
+                    mod_decay,
+                ))),
+                None => Ok(Value::Audio(generators::fm(
+                    sr, frames, 440.0, ratio, index, mod_decay,
+                ))),
+            }
         }
         "pluck" => {
             let freq = match ea.get(0, &["freq", "note", "f"]) {
@@ -639,6 +662,83 @@ fn eval_call(ctx: &mut EvalContext, name: &str, ea: &EvalArgs, span: Span) -> Re
                 decay,
                 strike,
                 &mut ctx.rng,
+            )))
+        }
+        "modes" | "resonator" => {
+            let base_hz = match ea.get(0, &["base", "freq", "note", "f"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 440.0,
+            };
+            let parse_csv = |s: &str| -> Vec<f64> {
+                s.split([',', ' ', ';'])
+                    .filter(|t| !t.trim().is_empty())
+                    .filter_map(|t| t.trim().parse::<f64>().ok())
+                    .filter(|v| v.is_finite())
+                    .collect()
+            };
+            let ratios = match ea.get(1, &["ratios", "modes"]) {
+                Some((Value::String(s), _)) => {
+                    let parsed = parse_csv(s);
+                    if parsed.is_empty() {
+                        vec![1.0, 2.756, 5.404]
+                    } else {
+                        parsed
+                    }
+                }
+                _ => vec![1.0, 2.756, 5.404, 8.933],
+            };
+            let decays = match ea.get(2, &["decays"]) {
+                Some((Value::String(s), _)) => parse_csv(s),
+                _ => Vec::new(),
+            };
+            let amps = match ea.get(3, &["amps", "gains", "weights"]) {
+                Some((Value::String(s), _)) => parse_csv(s),
+                _ => Vec::new(),
+            };
+            let decay_scale = match ea.get(4, &["decay", "damping"]) {
+                Some((v, sp)) => {
+                    let (n, u) = ctx.to_num(v, *sp)?;
+                    ctx.to_seconds(n, u)
+                }
+                None => 1.0,
+            };
+            let attack_sec = match ea.get(5, &["attack"]) {
+                Some((v, sp)) => {
+                    let (n, u) = ctx.to_num(v, *sp)?;
+                    ctx.to_seconds(n, u)
+                }
+                None => 0.001,
+            };
+            let spread = match ea.get(6, &["spread", "width"]) {
+                Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                None => 0.15,
+            };
+
+            let specs: Vec<(f64, f64, f64)> = ratios
+                .iter()
+                .enumerate()
+                .take(32)
+                .map(|(idx, &r)| {
+                    let d = decays
+                        .get(idx)
+                        .copied()
+                        .unwrap_or_else(|| (0.65 / (1.0 + idx as f64 * 0.45)).max(0.05));
+                    let a = amps
+                        .get(idx)
+                        .copied()
+                        .unwrap_or_else(|| 1.0 / (1.0 + idx as f64 * 0.65));
+                    (r, d, a)
+                })
+                .collect();
+
+            Ok(Value::Audio(generators::modes_bank(
+                sr,
+                frames,
+                base_hz,
+                &specs,
+                attack_sec,
+                decay_scale,
+                spread,
             )))
         }
         "partials" | "sms" => {

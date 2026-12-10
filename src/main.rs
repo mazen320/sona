@@ -452,10 +452,11 @@ fn cmd_compare(args: &[String]) -> Result<(), String> {
         println!("{}", rep.to_json().to_pretty_string());
     } else {
         println!(
-            "Compare {} vs {} | Match: {:.1}% (Spectral {:.1}%, Envelope {:.1}%)",
+            "Compare {} vs {} | Match: {:.1}% | Perceptual: {:.1}% (Spectral {:.1}%, Envelope {:.1}%)",
             files[0],
             files[1],
             rep.overall_match_pct,
+            rep.perceptual_match_pct,
             rep.spectral_similarity_pct,
             rep.envelope_similarity_pct
         );
@@ -484,6 +485,7 @@ fn cmd_reverse(args: &[String]) -> Result<(), String> {
     let mut out_png: Option<String> = None;
     let mut mode = ReverseMode::HiFi;
     let mut max_iters = 48usize;
+    let mut effort = 0.25f64;
     let mut json_out = false;
 
     let mut i = 0usize;
@@ -495,8 +497,16 @@ fn cmd_reverse(args: &[String]) -> Result<(), String> {
             }
             "--mode" | "-m" => {
                 i += 1;
-                let m = args.get(i).ok_or("Missing argument for --mode (hifi|synth)")?;
+                let m = args.get(i).ok_or("Missing argument for --mode (hifi|synth|smart)")?;
                 mode = ReverseMode::parse(m)?;
+            }
+            "--effort" => {
+                i += 1;
+                let s = args.get(i).ok_or("Missing argument for --effort")?;
+                effort = s
+                    .parse::<f64>()
+                    .map_err(|_| format!("Invalid --effort '{}'", s))?
+                    .clamp(0.05, 3.0);
             }
             "--wav" => {
                 i += 1;
@@ -535,7 +545,7 @@ fn cmd_reverse(args: &[String]) -> Result<(), String> {
         .to_string();
 
     let t0 = Instant::now();
-    let res = reverse::reverse_audio(&reference, &ReverseOptions { mode, max_iters, label })?;
+    let res = reverse::reverse_audio(&reference, &ReverseOptions { mode, max_iters, effort, label })?;
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     if let Some(ref p) = out_sona {
@@ -1030,7 +1040,7 @@ fn print_help() {
 
 USAGE:
   sona render <file.sona | -e "code" | --preset NAME> [-o out.wav] [--png proof.png] [--var k=v] [--rate 48000] [--seed N] [--json]
-  sona reverse <input.wav> [--mode hifi|synth] [-o out.sona] [--wav rec.wav] [--png diff.png] [--iters 48] [--json]
+  sona reverse <input.wav> [--mode hifi|synth|smart] [--effort 0.25] [-o out.sona] [--wav rec.wav] [--png diff.png] [--iters 48] [--json]
   sona fit --soft <soft.wav...> [--hard <hard.wav...>] [-o machine.sona] [--wav preview.wav] [--name label] [--json]
   sona mutate <patch.sona> [--count 6] [-o out_dir] [--png]
   sona inspect <file.wav> [--png proof.png] [--json]

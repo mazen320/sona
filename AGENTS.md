@@ -1,6 +1,6 @@
 # AGENTS.md — Instructions for Orca, Claude Code, Codex (GPT), and Coding Agents
 
-This repository is **`sona`** (`v0.6.0`) — a zero-dependency, pure safe-Rust (`#![forbid(unsafe_code)]`) bidirectional procedural audio, SFX & music synthesis engine (**Code → Audio** and **Audio → Code**).
+This repository is **`sona`** (`v0.7.0`) — a zero-dependency, pure safe-Rust (`#![forbid(unsafe_code)]`) bidirectional procedural audio, SFX & music synthesis engine (**Code → Audio**, **Audio → Editable Code**, and **Multi-Take Sound Machines**).
 
 ---
 

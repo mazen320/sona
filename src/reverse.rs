@@ -12,11 +12,12 @@ use crate::json::Json;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReverseMode {
-    /// Spectral Modeling Synthesis (SMS): 36-partial time-varying additive resynthesis + soft residual.
-    /// 40-partial Spectral Modeling resynthesis with independent pitch (`tune`), `bright`, and time-stretch (clips <= 12s).
+    /// Spectral Modeling Synthesis (SMS): 40-partial time-varying additive resynthesis + soft residual (clips <= 12s).
     HiFi,
     /// Ultra-compact 300-600 byte classic synth patch (`bell`, `modal`, `chirp`, `kick`, `harmonic-chord`).
     Synth,
+    /// Multi-layer psychoacoustic Audio Decompiler (CMA-ES + structural evolution + pruning -> <=15 readable lines).
+    Smart,
 }
 
 impl ReverseMode {
@@ -24,8 +25,9 @@ impl ReverseMode {
         match s.to_ascii_lowercase().as_str() {
             "hifi" | "hi-fi" | "sms" | "accurate" => Ok(ReverseMode::HiFi),
             "synth" | "compact" | "patch" => Ok(ReverseMode::Synth),
+            "smart" | "decompile" | "clean" => Ok(ReverseMode::Smart),
             other => Err(format!(
-                "Unknown reverse mode '{}': expected 'hifi' or 'synth'",
+                "Unknown reverse mode '{}': expected 'hifi', 'synth', or 'smart'",
                 other
             )),
         }
@@ -34,10 +36,12 @@ impl ReverseMode {
 
 #[derive(Debug, Clone)]
 pub struct ReverseOptions {
-    /// Synthesis mode: `HiFi` (SMS, default) or `Synth` (ultra-compact patch).
+    /// Synthesis mode: `HiFi` (SMS, default), `Synth` (fast compact patch), or `Smart` (multi-layer decompiler).
     pub mode: ReverseMode,
     /// Max optimization iterations (used in `Synth` mode; default 48).
     pub max_iters: usize,
+    /// Effort multiplier for `Smart` decompiler mode (0.1 = fast ~3-8s, 0.25 = balanced, 1.0 = full quality).
+    pub effort: f64,
     /// Target title/label embedded as comment in generated `.sona` script.
     pub label: String,
 }
@@ -47,6 +51,7 @@ impl Default for ReverseOptions {
         Self {
             mode: ReverseMode::HiFi,
             max_iters: 48,
+            effort: 0.25,
             label: "reversed".to_string(),
         }
     }
@@ -160,6 +165,9 @@ pub fn reverse_audio(reference: &AudioBuffer, opts: &ReverseOptions) -> Result<R
 
     if opts.mode == ReverseMode::HiFi {
         return reverse_hifi_sms(reference, &ref_report, opts);
+    }
+    if opts.mode == ReverseMode::Smart {
+        return reverse_smart_decompile(reference, opts);
     }
 
     let features = extract_features(reference, &ref_report);
@@ -1098,4 +1106,35 @@ fn reverse_hifi_sms(
         iterations: 1,
         compression_ratio,
     })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn reverse_smart_decompile(
+    reference: &AudioBuffer,
+    opts: &ReverseOptions,
+) -> Result<ReverseResult, String> {
+    let target = crate::decompile::search::Target::new(reference.clone())?;
+    let dec = crate::decompile::search::decompile(&target, opts.effort, false)?;
+    let comparison = analysis::compare(&target.audio, &dec.audio);
+    let wav_est_bytes = (44 + reference.len() * 4) as f64;
+    let compression_ratio = wav_est_bytes / (dec.code.len().max(1) as f64);
+    Ok(ReverseResult {
+        archetype: format!(
+            "decompile-smart ({} evals, {} pruned)",
+            dec.evals, dec.pruned
+        ),
+        code: dec.code,
+        reconstructed: dec.audio,
+        comparison,
+        iterations: dec.evals,
+        compression_ratio,
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn reverse_smart_decompile(
+    _reference: &AudioBuffer,
+    _opts: &ReverseOptions,
+) -> Result<ReverseResult, String> {
+    Err("ReverseMode::Smart requires native multi-threaded CLI/MCP execution; use 'hifi' or 'synth' in WASM.".to_string())
 }

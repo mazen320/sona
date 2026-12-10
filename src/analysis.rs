@@ -481,6 +481,7 @@ fn round4(v: f64) -> f64 {
 #[derive(Debug, Clone)]
 pub struct CompareReport {
     pub overall_match_pct: f64,
+    pub perceptual_match_pct: f64,
     pub spectral_similarity_pct: f64,
     pub envelope_similarity_pct: f64,
     pub delta_lufs: f64,
@@ -499,6 +500,10 @@ impl CompareReport {
             (
                 "overall_match_pct",
                 Json::num(round1(self.overall_match_pct)),
+            ),
+            (
+                "perceptual_match_pct",
+                Json::num(round1(self.perceptual_match_pct)),
             ),
             (
                 "spectral_similarity_pct",
@@ -779,8 +784,11 @@ pub fn compare(reference: &AudioBuffer, candidate: &AudioBuffer) -> CompareRepor
         ));
     }
 
+    let (perceptual_match_pct, _) = crate::decompile::perceptual_similarity(reference, candidate);
+
     CompareReport {
         overall_match_pct: overall,
+        perceptual_match_pct,
         spectral_similarity_pct: spec_sim,
         envelope_similarity_pct: env_sim,
         delta_lufs,

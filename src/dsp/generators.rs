@@ -1,6 +1,6 @@
 //! Anti-aliased oscillators, physical modeling, FM, percussion, noise, and chord generators.
 
-use crate::dsp::{AudioBuffer, Rng, TAU, parse_chord_hz};
+use crate::dsp::{AudioBuffer, ModCurve, Rng, TAU, parse_chord_hz};
 
 #[inline]
 fn poly_blep(t: f64, dt: f64) -> f64 {
@@ -990,4 +990,189 @@ pub fn acid303_sequence(
     }
 
     AudioBuffer::from_mono(sample_rate, out)
+}
+
+/// Sine oscillator with time-varying pitch modulation (`ramp`, `arc`, `lfo`).
+pub fn sine_mod(sample_rate: u32, frames: usize, freq: &ModCurve, phase_offset: f64) -> AudioBuffer {
+    let mut out = Vec::with_capacity(frames);
+    let sr = sample_rate as f64;
+    let mut phase = phase_offset.rem_euclid(1.0);
+    for i in 0..frames {
+        let hz = freq.sample(i, frames, sample_rate);
+        let dt = if hz.is_finite() { (hz.max(0.0) / sr).min(0.49) } else { 0.0 };
+        out.push((TAU * phase).sin() as f32);
+        phase = (phase + dt) % 1.0;
+    }
+    AudioBuffer::from_mono(sample_rate, out)
+}
+
+/// Anti-aliased PolyBLEP sawtooth oscillator with pitch modulation.
+pub fn saw_mod(sample_rate: u32, frames: usize, freq: &ModCurve) -> AudioBuffer {
+    let mut out = Vec::with_capacity(frames);
+    let sr = sample_rate as f64;
+    let mut phase = 0.0f64;
+    for i in 0..frames {
+        let hz = freq.sample(i, frames, sample_rate);
+        let dt = if hz.is_finite() { (hz.max(0.0) / sr).min(0.49) } else { 0.0 };
+        let mut s = 2.0 * phase - 1.0;
+        s -= poly_blep(phase, dt);
+        out.push(s as f32);
+        phase += dt;
+        if phase >= 1.0 {
+            phase -= 1.0;
+        }
+    }
+    AudioBuffer::from_mono(sample_rate, out)
+}
+
+/// Anti-aliased PolyBLEP pulse/square oscillator with pitch modulation.
+pub fn pulse_mod(sample_rate: u32, frames: usize, freq: &ModCurve, pw: f64) -> AudioBuffer {
+    let mut out = Vec::with_capacity(frames);
+    let sr = sample_rate as f64;
+    let pw = pw.clamp(0.05, 0.95);
+    let dc_offset = 2.0 * pw - 1.0;
+    let mut phase = 0.0f64;
+    for i in 0..frames {
+        let hz = freq.sample(i, frames, sample_rate);
+        let dt = if hz.is_finite() { (hz.max(0.0) / sr).min(0.49) } else { 0.0 };
+        let mut s = if phase < pw { 1.0 } else { -1.0 };
+        s += poly_blep(phase, dt);
+        s -= poly_blep((phase - pw).rem_euclid(1.0), dt);
+        out.push(((s - dc_offset) * 0.92) as f32);
+        phase += dt;
+        if phase >= 1.0 {
+            phase -= 1.0;
+        }
+    }
+    AudioBuffer::from_mono(sample_rate, out)
+}
+
+/// Leaky-integrated PolyBLEP triangle oscillator with pitch modulation.
+pub fn triangle_mod(sample_rate: u32, frames: usize, freq: &ModCurve) -> AudioBuffer {
+    let mut out = Vec::with_capacity(frames);
+    let sr = sample_rate as f64;
+    let mut phase = 0.0f64;
+    let mut last = 0.0f64;
+    for i in 0..frames {
+        let hz = freq.sample(i, frames, sample_rate);
+        let dt = if hz.is_finite() { (hz.max(0.0) / sr).min(0.49) } else { 0.0 };
+        let mut sq = if phase < 0.5 { 1.0 } else { -1.0 };
+        sq += poly_blep(phase, dt);
+        sq -= poly_blep((phase + 0.5) % 1.0, dt);
+        last = dt * 4.0 * sq + (1.0 - dt * 0.5).clamp(0.9, 0.9999) * last;
+        out.push(last.clamp(-1.0, 1.0) as f32);
+        phase += dt;
+        if phase >= 1.0 {
+            phase -= 1.0;
+        }
+    }
+    AudioBuffer::from_mono(sample_rate, out)
+}
+
+/// Phase-modulation FM synthesizer with carrier pitch modulation.
+pub fn fm_mod(
+    sample_rate: u32,
+    frames: usize,
+    carrier: &ModCurve,
+    ratio: f64,
+    index: f64,
+    mod_decay_sec: f64,
+) -> AudioBuffer {
+    let mut out = Vec::with_capacity(frames);
+    let sr = sample_rate as f64;
+    let decay_rate = if mod_decay_sec > 0.001 {
+        (-4.6 / (mod_decay_sec * sr)).exp()
+    } else {
+        1.0
+    };
+    let mut c_phase = 0.0f64;
+    let mut m_phase = 0.0f64;
+    let mut env = 1.0f64;
+    for i in 0..frames {
+        let hz = carrier.sample(i, frames, sample_rate);
+        let safe_hz = if hz.is_finite() { hz.max(0.0) } else { 0.0 };
+        let c_dt = (safe_hz / sr).min(0.49);
+        let m_dt = ((safe_hz * ratio.max(0.0)) / sr).min(0.49);
+        let mod_sig = (TAU * m_phase).sin() * index * env;
+        let sample = (TAU * c_phase + mod_sig).sin();
+        out.push(sample as f32);
+        c_phase = (c_phase + c_dt) % 1.0;
+        m_phase = (m_phase + m_dt) % 1.0;
+        env *= decay_rate;
+    }
+    AudioBuffer::from_mono(sample_rate, out)
+}
+
+/// Compact custom inharmonic modal bank (`modes` / `resonator`) with Nyquist safety and stereo spread.
+/// Each mode is `(ratio_to_base, decay_sec, amplitude)`.
+pub fn modes_bank(
+    sample_rate: u32,
+    frames: usize,
+    base_hz: f64,
+    mode_specs: &[(f64, f64, f64)],
+    attack_sec: f64,
+    decay_scale: f64,
+    spread: f64,
+) -> AudioBuffer {
+    let mut left = vec![0.0f64; frames];
+    let mut right = vec![0.0f64; frames];
+    let sr = sample_rate as f64;
+    let nyquist = sr * 0.48;
+    let attack_frames = (attack_sec.max(0.0) * sr).round() as usize;
+    let spread = spread.clamp(0.0, 1.0);
+
+    let mut active_gain = 0.0f64;
+    for (idx, &(ratio, decay_s, amp)) in mode_specs.iter().enumerate() {
+        let hz = base_hz * ratio;
+        if !hz.is_finite() || hz <= 1.0 || hz >= nyquist || !amp.is_finite() || amp.abs() <= 1e-9 {
+            continue;
+        }
+        let tau = (decay_s * decay_scale).clamp(0.004, 15.0);
+        let damp = (-4.6 / (tau * sr)).exp();
+        let w = TAU * hz / sr;
+        let cos_w = w.cos();
+        let sin_w = w.sin();
+
+        // Alternating subtle stereo pan for metallic shimmer without phase wash
+        let pan = if spread > 0.0 && mode_specs.len() > 1 {
+            let sign = if idx % 2 == 0 { -1.0 } else { 1.0 };
+            let frac = (idx as f64 / (mode_specs.len() - 1) as f64) * 0.6 + 0.4;
+            (sign * frac * spread).clamp(-0.9, 0.9)
+        } else {
+            0.0
+        };
+        let angle = (pan + 1.0) * 0.25 * std::f64::consts::PI;
+        let gl = angle.cos() * std::f64::consts::SQRT_2;
+        let gr = angle.sin() * std::f64::consts::SQRT_2;
+
+        // Coupled-form damped resonator oscillator (fast, drift-free)
+        let mut s_re = 1.0f64;
+        let mut s_im = 0.0f64;
+        let mut env = 1.0f64;
+        active_gain += amp.abs();
+
+        for i in 0..frames {
+            let atk = if attack_frames > 0 && i < attack_frames {
+                i as f64 / attack_frames as f64
+            } else {
+                1.0
+            };
+            let val = s_im * amp * atk * env;
+            left[i] += val * gl;
+            right[i] += val * gr;
+
+            let next_re = s_re * cos_w - s_im * sin_w;
+            let next_im = s_re * sin_w + s_im * cos_w;
+            s_re = next_re;
+            s_im = next_im;
+            env *= damp;
+        }
+    }
+
+    let norm = if active_gain > 1.0 { 1.0 / active_gain } else { 1.0 };
+    AudioBuffer {
+        sample_rate,
+        left: left.into_iter().map(|v| (v * norm) as f32).collect(),
+        right: right.into_iter().map(|v| (v * norm) as f32).collect(),
+    }
 }

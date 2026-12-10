@@ -412,6 +412,7 @@ fn test_reverse_audio_synthesizes_high_match_editable_sona_code() {
             &sona::reverse::ReverseOptions {
                 mode: sona::reverse::ReverseMode::HiFi,
                 max_iters: 1,
+                effort: 0.25,
                 label: label.to_string(),
             },
         )
@@ -428,6 +429,7 @@ fn test_reverse_audio_synthesizes_high_match_editable_sona_code() {
             &sona::reverse::ReverseOptions {
                 mode: sona::reverse::ReverseMode::Synth,
                 max_iters: 48,
+                effort: 0.25,
                 label: label.to_string(),
             },
         )
@@ -886,5 +888,104 @@ fn test_fit_sound_machine_predicts_unseen_strike() {
         "predicted medium strike match too low: {:.1}%",
         cmp.overall_match_pct
     );
+}
+
+#[test]
+fn test_v07_pitch_modulated_oscillators_and_modes_bank() {
+    // 1. Pitch-modulated square laser zap + vibrato sine + sweeping FM
+    let laser_code = r#"
+duration 350ms
+let zap = square(ramp(1400Hz, 120Hz, exp), pw=0.45) |> env(1ms, 300ms)
+let lead = sine(lfo(7Hz, 430Hz, 450Hz)) |> env(5ms, 280ms) |> gain(-8dB)
+let fm_drop = fm(ramp(880Hz, 220Hz), ratio=1.5, index=3.5, decay=180ms) |> env(1ms, 240ms) |> gain(-10dB)
+mix(zap, lead, fm_drop) |> normalize(-14LUFS) |> limit(-1.2dB)
+"#;
+    let laser = dsl::render_source(laser_code, &RenderOptions::default()).expect("render pitch-mod");
+    let qa = analysis::analyze(&laser);
+    assert_eq!(qa.verdict, "pass", "pitch-mod QA failed: {:?}", qa.notes);
+    assert_eq!(qa.clipping_samples, 0);
+
+    // Verify pitch actually swept down (first 40ms brighter than last 100ms)
+    let sr = laser.sample_rate as usize;
+    let early = AudioBuffer {
+        sample_rate: laser.sample_rate,
+        left: laser.left[..sr / 20].to_vec(),
+        right: laser.right[..sr / 20].to_vec(),
+    };
+    let late = AudioBuffer {
+        sample_rate: laser.sample_rate,
+        left: laser.left[sr / 5..(sr / 5 + sr / 10).min(laser.len())].to_vec(),
+        right: laser.right[sr / 5..(sr / 5 + sr / 10).min(laser.len())].to_vec(),
+    };
+    assert!(
+        analysis::analyze(&early).spectral_centroid_hz > analysis::analyze(&late).spectral_centroid_hz + 400.0,
+        "square ramp should sweep downward in frequency"
+    );
+
+    // 2. Custom inharmonic mode bank (`modes`) + Nyquist culling safety
+    let chime_code = r#"
+duration 900ms
+modes(520Hz, ratios="1, 2.756, 5.404, 8.933, 99.0", decays="0.7, 0.45, 0.25, 0.14, 0.1", amps="1, 0.55, 0.28, 0.12, 1.0", attack=1ms, spread=0.45)
+  |> fade(out=60ms) |> normalize(-14LUFS) |> limit(-1.2dB)
+"#;
+    let chime = dsl::render_source(chime_code, &RenderOptions::default()).expect("render modes");
+    let cqa = analysis::analyze(&chime);
+    assert_eq!(cqa.verdict, "pass", "modes QA failed: {:?}", cqa.notes);
+    assert_eq!(cqa.clipping_samples, 0);
+    assert!(cqa.stereo_width > 0.05, "spread should produce stereo width");
+}
+
+#[test]
+fn test_v07_psychoacoustic_ears_and_smart_decompiler() {
+    let target_code = r#"
+duration 160ms
+seed 7
+let click = noise(white, dur=18ms) |> bpf(3200Hz, q=1.8) |> env(0.5ms, 14ms)
+let body = sine(640Hz) |> env(0.5ms, 95ms) |> gain(-3dB)
+mix(click, body) |> normalize(-14LUFS) |> limit(-1.2dB)
+"#;
+    let target = dsl::render_source(target_code, &RenderOptions::default()).expect("render target");
+
+    // Identical sound scores ~100% perceptually; totally unrelated sound scores much lower
+    let self_cmp = analysis::compare(&target, &target);
+    assert!(
+        self_cmp.perceptual_match_pct > 99.0,
+        "identical perceptual score should be >99%, got {:.1}%",
+        self_cmp.perceptual_match_pct
+    );
+
+    let unrelated = dsl::render_source("duration 160ms\nsaw(90Hz) |> normalize(-14LUFS) |> limit(-1.2dB)", &RenderOptions::default()).unwrap();
+    let diff_cmp = analysis::compare(&target, &unrelated);
+    assert!(
+        diff_cmp.perceptual_match_pct < 65.0,
+        "unrelated sound perceptual score should be <65%, got {:.1}%",
+        diff_cmp.perceptual_match_pct
+    );
+
+    // Fast smart decompiler run (`effort: 0.08`) must emit <=15 readable lines, no partials(), pass QA, and score cleanly
+    let res = sona::reverse::reverse_audio(
+        &target,
+        &sona::reverse::ReverseOptions {
+            mode: sona::reverse::ReverseMode::Smart,
+            max_iters: 48,
+            effort: 0.08,
+            label: "click_body".to_string(),
+        },
+    )
+    .expect("smart decompile succeeded");
+
+    let lines = res.code.lines().filter(|l| !l.trim().is_empty()).count();
+    assert!(lines <= 15, "expected <=15 readable lines, got {}\n{}", lines, res.code);
+    assert!(!res.code.contains("partials("), "smart mode must never dump partials()");
+    assert!(!res.code.contains("residual("), "smart mode must never dump residual()");
+    assert!(
+        res.comparison.perceptual_match_pct >= 65.0,
+        "smart decompile perceptual match too low: {:.1}%\ncode:\n{}",
+        res.comparison.perceptual_match_pct,
+        res.code
+    );
+    let qa = analysis::analyze(&res.reconstructed);
+    assert_eq!(qa.verdict, "pass", "reconstructed smart audio failed QA: {:?}", qa.notes);
+    assert_eq!(qa.clipping_samples, 0);
 }
 

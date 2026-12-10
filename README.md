@@ -44,7 +44,7 @@ mix(bell(E6, decay=180ms), at(70ms, bell(B6, decay=220ms)))
 
 **What to expect:** sounds are *synthesized*, so they sound like a good synth, not like a recording. The automatic QA catches clipping, silence, DC offset and phase problems. It cannot tell you whether a sound is *good*, so listen before you ship.
 
-This is `v0.6`, so the language may still change between minor versions.
+This is `v0.7`, so the language may still change between minor versions.
 
 ---
 
@@ -133,18 +133,18 @@ sona render bowl.sona --var force=1.2 --var damping=2.0 -o damped_hard.wav
 
 ### Single-Clip Audio → Code (`sona reverse`)
 
-`sona reverse` takes a short WAV and writes an *approximation* of it as a `.sona` script you can edit. Treat the result as a starting point, not a copy.
+`sona reverse` takes a short WAV and turns it into editable `.sona` code in three modes:
 
 ```bash
-sona reverse chime.wav --mode hifi -o chime.sona --png compare.png   # tracks up to 40 partials
-sona reverse chime.wav --mode synth -o chime.sona                    # small patch you can read and tweak
-sona compare chime.wav candidate.wav --png diff.png                  # similarity score + tuning hints
+sona reverse click.wav --mode smart --effort 0.25 -o click.sona --png compare.png   # <=15 readable lines, 4 live param knobs (CMA-ES + Bark perceptual ears)
+sona reverse chime.wav --mode hifi -o chime.sona --png compare.png                  # tracks up to 40 partials (SMS resynthesis)
+sona reverse chime.wav --mode synth -o chime.sona                                   # fast compact single-archetype patch (<1s)
+sona compare chime.wav candidate.wav --png diff.png                                 # overall + Bark psychoacoustic perceptual match + tuning hints
 ```
 
-- **Works best on** short, tonal sounds: chimes, bells, beeps, simple synth notes.
-- **Works poorly on** speech, full songs, drums, noisy textures and long clips. Sharp attacks get smeared.
-- **The two modes trade off.** `hifi` follows the sound more closely but writes long lists of partials. `synth` is readable but looser.
-- **Don't trust the similarity score alone.** It compares coarse spectrograms and can rate a sound highly when your ears would not. The Studio has an **ORIGINAL / REVERSED** switch, so use that.
+- **`--mode smart` (new in `v0.7.0`)**: multi-layer psychoacoustic decompiler (3-res STFT + Bark masking + onset flux + CMA-ES + pruning). Emits **10–14 readable lines** with 4 live `param` knobs (`tune`, `bright`, `length`, `weight`) and **zero `partials()` dumps**. Use `--effort 0.1` for fast ~3–8 s runs or `--effort 1.0` for benchmark quality.
+- **Works best on** short designed sounds (`<=2.5s` for `smart`, `<=12s` for `hifi`/`synth`): clicks, chimes, UI sounds, zaps, whooshes, synth hits, tonal notes.
+- **Works poorly on** speech, full songs, dense rooms, and long clips.
 - **Rights still apply.** Reversing someone else's recording does not make it yours.
 
 ---
@@ -213,12 +213,12 @@ mix(kick_4bar, acid)
   |> limit(-1.5dB)
 ```
 
-### Built-in DSP Inventory (`v0.6.0`)
+### Built-in DSP Inventory (`v0.7.0`)
 
 | Category | Primitives |
 |---|---|
-| **Oscillators & Noise** | `sine`, `saw` (PolyBLEP), `supersaw` (7-voice stereo detuned stack), `sub` (punchy analog sub), `square`/`pulse` (DC-compensated PolyBLEP), `tri`, `noise(white\|pink\|brown)` |
-| **Physical, Synth & SMS** | `modal` (`wood`/`glass`/`ceramic`/`metal`/`marimba`/`stone`), `pluck` (Karplus-Strong), `fm`, `chirp` (exp/lin), `bell`, `pad` (stereo chord stack), `partials` (40-partial SMS), `residual` |
+| **Oscillators & Noise** | `sine`, `saw` (PolyBLEP), `square`/`pulse` (DC-compensated PolyBLEP), `tri` — **all support `ramp`/`arc`/`lfo` pitch curves**; `supersaw` (7-voice stereo detuned stack), `sub` (punchy analog sub), `noise(white\|pink\|brown)` |
+| **Physical, Synth & SMS** | `modes` / `resonator` (custom inharmonic mode bank, Nyquist-safe), `modal` (`wood`/`glass`/`ceramic`/`metal`/`marimba`/`stone`), `pluck` (Karplus-Strong), `fm` (supports pitch curves), `chirp` (exp/lin), `bell`, `pad` (stereo chord stack), `partials` (40-partial SMS), `residual` |
 | **Percussion & Foley** | `kick`, `snare` (band-limited wires), `hat` (PolyBLEP TR-808 6-osc metallic cluster) |
 | **Sequencing & Groove** | `seq` (`acid` TB-303 w/ `~` slide & `!` accent, `supersaw`, `sub`, `pluck`, `saw`, `fm`, `bell`, or custom pitched `voice=my_sound`), `pattern` (velocity grid `X/x/o/g`), `swing`, `humanize`, `mix`, `at`, `repeat`, `stereo` |
 | **Modulation Curves** | `ramp(start, end)`, `arc(start, peak, end, pos)`, `lfo(rate, min, max, shape)` |
@@ -253,9 +253,10 @@ src/
 │   ├── effects.rs     # ZDF SVF, Moog Ladder, 3-band EQ, transient, formant, comb, haas, sidechain, FDN reverb, 5ms lookahead limiter
 │   └── fft.rs         # Radix-2 Cooley-Tukey FFT & STFT frames
 ├── dsl/               # Lexer, depth-guarded parser, param directives, memory-bounded evaluator
-├── analysis.rs        # ITU-R BS.1770 LUFS, 6-band FFT, 32x40 2D STFT comparison & QA verdict
+├── analysis.rs        # ITU-R BS.1770 LUFS, 6-band FFT, 32x40 2D STFT + Bark perceptual comparison & QA verdict
+├── decompile/         # Psychoacoustic scorer (3-res STFT + Bark masking + onset flux) & CMA-ES Audio Decompiler (`--mode smart`)
 ├── machine.rs         # Multi-take physical Sound Machine fitter (`sona fit` -> <25-line .sona)
-├── reverse.rs         # Experimental Audio -> Code (partial-tracking Hi-Fi + compact Synth modes)
+├── reverse.rs         # Audio -> Code (multi-layer Smart Decompiler, Hi-Fi SMS & fast Synth modes)
 ├── pack.rs            # QA-gated sound pack compiler + TypeScript, Godot 4 & Unity C# codegen
 ├── png.rs             # Pure-Rust compressed PNG + Inferno spectrogram & split-screen compare HUD
 ├── wav.rs             # Overflow-safe PCM16, Float32, Float64 & WAVE_FORMAT_EXTENSIBLE codec
