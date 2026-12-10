@@ -123,6 +123,20 @@
     padding: 10px 14px; background: rgba(56, 224, 196, 0.1); border-bottom: 1px solid rgba(56, 224, 196, 0.25);
     font-family: var(--mono); font-size: 11px; color: var(--mint);
   }
+
+  @media (max-width: 900px) {
+    html, body { height: auto; overflow: visible; overflow-x: clip; }
+    .app { display: block; height: auto; }
+    .topbar, .brand, .card-head, .hud-bar, .hud-stats { flex-wrap: wrap; }
+    .topbar { padding: 10px 12px; }
+    .layout { display: block; }
+    .stage { padding: 12px; overflow: visible; }
+    .pads { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    canvas#game { height: auto; aspect-ratio: 840 / 300; touch-action: manipulation; }
+    button, a.btn { min-height: 40px; }
+    .inspector { border-left: none; border-top: 1px solid var(--border); }
+    .feed { max-height: 260px; }
+  }
 </style>
 </head>
 <body>
@@ -293,14 +307,21 @@ async function synthPatch(id) {
   return entry;
 }
 
+// Same link format as encodePatchHash() in index.html: base64url JSON {c: code, n: name}.
+// Seed and sample rate are left out so the Studio takes both from the script, like the demo does.
+function studioPatchHash(name, code) {
+  const bytes = new TextEncoder().encode(JSON.stringify({ c: code, n: name }));
+  const bin = Array.from(bytes, (b) => String.fromCharCode(b)).join('');
+  return '#patch=' + btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
 function inspectPatch(id, entry) {
   document.getElementById('inspTitle').textContent = `${entry.label.toUpperCase()} (${id}.sona)`;
   document.getElementById('inspCode').textContent = entry.code;
   document.getElementById('mTime').textContent = `${entry.renderMs.toFixed(1)} ms`;
   document.getElementById('mLufs').textContent = `${entry.analysis.integrated_lufs.toFixed(1)} LUFS`;
   document.getElementById('mCent').textContent = `${Math.round(entry.analysis.spectral_centroid_hz)} Hz`;
-  const encoded = btoa(unescape(encodeURIComponent(entry.code)));
-  document.getElementById('openStudioLink').href = `./index.html#patch=${encoded}`;
+  document.getElementById('openStudioLink').href = './index.html' + studioPatchHash(id, entry.code);
 }
 
 function pushFeed(id, entry) {

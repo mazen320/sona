@@ -1,97 +1,100 @@
 # sona
 
-**A ~600 KB pure-Rust bidirectional procedural audio, SFX & synth engine built for AI agents — Code → Audio AND Audio → Code.**
+**Procedural sound effects & synth audio as code, for AI agents + Zero-Asset Web Audio.**
 
 [![Live WASM Studio](https://img.shields.io/badge/Try_Live-WASM_Studio-38e0c4?style=for-the-badge)](https://mazen320.github.io/sona/)
-[![Zero-Asset Demo](https://img.shields.io/badge/Play_Live-0KB_Audio_Arcade-a86cff?style=for-the-badge)](https://mazen320.github.io/sona/demo.html)
+[![Zero-Asset Demo](https://img.shields.io/badge/Play_Live-0_Audio_Files_Arcade-a86cff?style=for-the-badge)](https://mazen320.github.io/sona/demo.html)
 [![Zero Deps](https://img.shields.io/badge/Rust_Deps-0_Crates-f5b642?style=for-the-badge)](#architecture)
-[![Safe Rust](https://img.shields.io/badge/unsafe-forbidden-38e0c4?style=for-the-badge)](#architecture)
+[![Safe Rust](https://img.shields.io/badge/engine-forbid(unsafe__code)-38e0c4?style=for-the-badge)](#architecture)
 
-Zero external crates. Zero Python. Zero ffmpeg. Zero GPU. Zero neural networks.  
-Write a few lines of Unix-pipe `.sona` code to synthesize **procedural game SFX, UI sounds, and synth loops** in milliseconds — **or drop ANY `.wav` file into `sona reverse`** to reverse-engineer it back into **editable, parameterized `.sona` code** in ~35 ms (100×–500× smaller than WAV, up to **97.5% 2D STFT match**).
+Write a few lines of `.sona`, get a WAV in milliseconds:
 
-Ships as a single safe-Rust binary (`#![forbid(unsafe_code)]`) with **CLI**, **MCP server (7 tools)**, **Agent Skill (`SKILL.md`)**, **28 built-in presets**, an **embedded interactive Web Studio**, a **372 KB zero-dependency WebAssembly build (`web/sona.wasm`)**, and a **Zero-Asset Playable Browser Arcade (`web/demo.html`)** with 0 KB of audio files.
+```sona
+duration 0.5s
+mix(bell(E6, decay=180ms), at(70ms, bell(B6, decay=220ms)))
+  |> reverb(room=0.4, mix=0.25)
+  |> fade(in=0ms, out=200ms)
+  |> normalize(-14LUFS)
+  |> limit(-1dB)
+```
 
-![sona Reverse Synthesis Proof: Windows tada.wav (285 KB) -> Hi-Fi SMS 40-partial .sona script (95.3% 2D STFT match in 35 ms, 106x smaller)](docs/reverse_tada_proof.png)
+- **Sound as source code.** Diff it, review it, tweak one number. The same script and seed render the same sound.
+- **Agents can check their work.** Every render can return loudness, peak, clipping, brightness and a spectrogram PNG, so a model that can't hear still gets feedback.
+- **No audio files to ship.** The same engine runs in the browser as a ~373 KB WebAssembly file (~147 KB gzipped).
+- **Small and offline.** One ~668 KB Rust binary with zero crates. No Python, ffmpeg, GPU or model weights.
 
-| Layered Cinematic Braam (`75 ms`, `0` clip) | Sci-Fi Railgun (`17 ms`, `0` clip) |
+| Layered Cinematic Braam | Sci-Fi Railgun |
 |---|---|
 | ![Layered Cinematic Braam spectrogram](docs/sfx_cinematic_braam.png) | ![Sci-Fi Railgun spectrogram](docs/sfx_railgun_shot.png) |
 
-| Full 62s 136 BPM Acid Techno (`744 ms`, `83×` real-time) | Interactive Web Studio (`sona studio` + Live WASM) |
+| Full 62 s acid techno track, one script | Web Studio |
 |---|---|
 | ![Berlin Warehouse Acid Techno proof](docs/berlin_warehouse_proof.png) | ![sona Web Studio](docs/studio_preview.png) |
 
 ---
 
-## Why sona?
+## Is it for you?
 
-Coding agents can build entire apps, games, and videos — yet audio is still a blind spot:
-- Generative audio models require 6–12 GB weights + GPUs and are non-deterministic.
-- Headless DAWs / ffmpeg scripts are fragile and bloated.
-- Even when an agent writes raw DSP, it has **no ears** to catch clipping, mud, or silence.
+| Great fit | Use something else |
+|---|---|
+| UI clicks, chimes, alerts, whooshes | Vocals, speech, realistic acoustic instruments |
+| Arcade and sci-fi SFX, impacts, lasers, pickups | Film-grade foley, where a recorded library wins |
+| Synth loops and stylized electronic tracks | Mixing and arranging full productions (use a DAW) |
+| Many variations of one sound from a seed | A site with three static clicks (just ship the WAVs) |
 
-**`sona` solves both halves:**
-1. **Studio-grade pure-Rust DSP DSL (`.sona`)**: PolyBLEP oscillators, **JP-8000 `supersaw`**, **TB-303 `acid` sequencer with `~` glide & `!` accents**, FM, Karplus-Strong pluck, physical `modal` resonators, TR-808/909 drums, **`transient` shaper**, **3-band `formant` filter**, **damped stereo `comb` resonator**, **3-band parametric `eq`**, **2× oversampled Moog `ladder`**, **`sidechain` ducking**, **`swing`/`humanize` groove**, **custom pitched `seq(voice=...)`**, **allpass-diffused Hadamard FDN stereo `reverb`**, **ITU-R BS.1770 LUFS normalization**, and a **5 ms lookahead brickwall mastering limiter**.
-2. **Acoustic Self-Verification ("Eyes for Audio")**: every render outputs structured JSON telemetry (`integrated_lufs`, `peak_dbfs`, `clipping_samples`, `spectral_centroid_hz`, 6-band energy, onset times, stereo correlation, `verdict: pass|warn|fail`) plus a **1120×580 Inferno spectrogram PNG** returned inline over MCP so multimodal agents can inspect transients, balance, and tails directly.
+**What to expect:** sounds are *synthesized*, so they sound like a good synth, not like a recording. The automatic QA catches clipping, silence, DC offset and phase problems. It cannot tell you whether a sound is *good*, so listen before you ship.
+
+This is `v0.6`, so the language may still change between minor versions.
 
 ---
 
 ## Quick Start
 
-### Build from source (compiles offline in ~6s, zero crate downloads)
+**No install:** open the [live Studio](https://mazen320.github.io/sona/), pick a preset, change a number, press `Ctrl+Enter`.
+
+**Build from source** (Rust toolchain only, no crate downloads):
 
 ```bash
+git clone https://github.com/mazen320/sona && cd sona
 cargo build --release
-# Binary: target/release/sona (~600 KB stripped)
+# Binary: target/release/sona
 ```
 
-### Render, Reverse, Mutate, Pack & Watch
-
 ```bash
-# List all 28 built-in presets (SFX, UI, Game/Foley, Music, Ambient)
+# List the 28 built-in presets (SFX, UI, Game/Foley, Music, Ambient)
 sona presets
 
-# Render a layered SFX or full track + visual proof PNG + QA JSON
+# Render a preset to WAV + spectrogram PNG + QA JSON
 sona render --preset sfx-cinematic-braam -o braam.wav --png braam.png --json
-sona render --preset music-berlin-techno -o techno.wav --png techno.png --json
 
-# REVERSE SYNTHESIS (Audio -> Editable Code!):
-#   --mode hifi  (default): 40-partial Spectral Modeling Synthesis (90-97.5% 2D STFT match in ~20-50 ms)
-#   --mode synth          : compact classic synth patch (bell, modal, chirp, kick, chord)
-sona reverse tada.wav --mode hifi -o tada.sona --png proof.png
-sona reverse notify.wav --mode synth -o notify.sona --png proof_synth.png
+# Same footsteps, different walk: presets with seeded layers vary naturally
+sona render --preset game-footstep --seed 7 -o steps_7.wav
 
-# MUTATE SOUND DNA: sweep live `param` knobs & seeds into QA-verified variations
-sona mutate notify.sona --count 8 -o ./variations/
-
-# Override live `param` knobs directly from CLI
+# Turn a script's `param` knobs from the CLI
 sona render examples/berlin_warehouse.sona --var acid_cutoff=1400Hz --var acid_res=0.75 -o custom.wav
 
-# Compare any two WAVs (2D STFT spectral + envelope match % + diff PNG + DSP tuning hints)
-sona compare reference.wav candidate.wav --png diff.png --json
+# Generate QA-checked variations of a script
+sona mutate examples/startup_chime.sona --count 8 -o ./variations/
 
-# QA-gated game asset pack + TypeScript, Godot 4 GDScript & Unity C# typed bindings
+# Build a game asset pack + typed TypeScript, Godot 4 and Unity C# bindings
 sona pack ./examples -o ./dist-audio --ts ./src/audio.ts --gd ./audio_pack.gd --cs ./SonaAudioPack.cs --strict
 
-# Live hot-reload watcher (recompiles modified .sona files & regenerates bindings on save)
+# Rebuild that pack whenever a .sona file is saved
 sona watch ./examples -o ./dist-audio --cs ./Assets/Scripts/SonaAudioPack.cs
 ```
 
-### Launch the Embedded Interactive Web Studio
+### Local Studio
 
 ```bash
 sona studio --port 4410
 # Open http://127.0.0.1:4410/
 ```
 
-Includes all **28 presets**, drag-and-drop **WAV → `.sona` Reverse Synthesis**, auto-generated **Live `param` Macro Sliders**, scrubbable stereo waveform, real-time Web Audio FFT analyzer, ear-safe master `VOL`, acoustic QA HUD, and 1-click WAV/PNG export — embedded inside the single binary.
+An editor with all 28 presets, live `param` sliders, waveform scrubbing, an FFT view, QA readouts and WAV/PNG export. Unsaved edits are autosaved in your browser and can be restored after you switch presets.
 
-### Zero-Install WebAssembly Studio & 0 KB Audio Demo
+### Zero-Asset Web Audio
 
-Try it directly in your browser (100% client-side, zero servers):
-- **Live WASM Studio**: https://mazen320.github.io/sona/
-- **Zero-Asset Arcade & Foley Demo**: https://mazen320.github.io/sona/demo.html
+Ship the engine once, then synthesize sounds at runtime instead of downloading them. The [arcade demo](https://mazen320.github.io/sona/demo.html) does this for every sound, and each one opens in the Studio with **Edit in Studio**.
 
 ```js
 import { loadSona } from './web/sona-wasm.js';
@@ -101,9 +104,36 @@ const out = sona.render({
   code: 'bell(E6) |> reverb(room=0.5, mix=0.3) |> normalize(-14LUFS) |> limit(-1.2dB)',
   sample_rate: 44100,
   seed: 42,
+  include_png: false,
 });
-console.log(out.analysis.verdict, out.analysis.integrated_lufs); // "pass", -14
+
+const ctx = new AudioContext(); // create or resume this inside a click handler
+const wav = Uint8Array.from(atob(out.wav_base64), (c) => c.charCodeAt(0));
+const source = ctx.createBufferSource();
+source.buffer = await ctx.decodeAudioData(wav.buffer);
+source.connect(ctx.destination);
+source.start();
 ```
+
+Rendering runs on the calling thread. Short effects are quick, but pre-render or use a Web Worker for long tracks.
+
+---
+
+## Experimental: Audio → Code (`sona reverse`)
+
+`sona reverse` takes a short WAV and writes an *approximation* of it as a `.sona` script you can edit. Treat the result as a starting point, not a copy.
+
+```bash
+sona reverse chime.wav --mode hifi -o chime.sona --png compare.png   # tracks up to 40 partials
+sona reverse chime.wav --mode synth -o chime.sona                    # small patch you can read and tweak
+sona compare chime.wav candidate.wav --png diff.png                  # similarity score + tuning hints
+```
+
+- **Works best on** short, tonal sounds: chimes, bells, beeps, simple synth notes.
+- **Works poorly on** speech, full songs, drums, noisy textures and long clips. Sharp attacks get smeared.
+- **The two modes trade off.** `hifi` follows the sound more closely but writes long lists of partials. `synth` is readable but looser.
+- **Don't trust the similarity score alone.** It compares coarse spectrograms and can rate a sound highly when your ears would not. The Studio has an **ORIGINAL / REVERSED** switch, so use that.
+- **Rights still apply.** Reversing someone else's recording does not make it yours.
 
 ---
 
@@ -126,9 +156,9 @@ Works with **Cursor**, **Claude Code**, **Codex**, **Orca**, **OpenCode**, and a
 
 Exposed MCP tools:
 - `sona_render` — compiles `.sona` code or preset (with optional `vars` param overrides) → writes WAV/PNG + returns acoustic QA JSON **and inline base64 PNG spectrogram**
-- `sona_reverse` — **Audio → Code**: reverse-engineers any WAV file on disk into editable, parameterized `.sona` code + returns match %, compression ratio, and an inline split-screen Reference vs Reconstructed PNG
+- `sona_reverse` — **experimental Audio → Code**: approximates a short WAV as editable `.sona` code + returns a similarity score and an inline split-screen Reference vs Reconstructed PNG
 - `sona_inspect` — analyzes any WAV file on disk + optional visual proof PNG
-- `sona_compare` — compares a candidate WAV or inline `.sona` script against a reference WAV/preset (2D STFT + envelope match %, deltas, and DSP tuning hints)
+- `sona_compare` — compares a candidate WAV or inline `.sona` script against a reference WAV/preset (similarity score, loudness/brightness deltas, and DSP tuning hints)
 - `sona_presets` — lists all 28 presets or returns full `.sona` source
 - `sona_validate` — fast syntax + semantic dry-run validation
 - `sona_dsl_reference` — concise language & mastering cheat sheet
@@ -162,7 +192,7 @@ mix(kick_4bar, acid)
   |> limit(-1.5dB)
 ```
 
-### Built-in DSP Inventory (`v0.6.0` — 100% Pure Safe Rust)
+### Built-in DSP Inventory (`v0.6.0`)
 
 | Category | Primitives |
 |---|---|
@@ -178,18 +208,17 @@ Run `sona docs` for the complete DSL reference.
 
 ---
 
-## Benchmarks (Release Build, Single Thread)
+## Benchmarks (Release Build)
 
-Measured on Windows 11 (x86_64, 44.1 kHz stereo):
+Render time only (no file writing), median of 5 runs on one Windows 11 x86_64 desktop at 44.1 kHz stereo. Your numbers will differ.
 
 | Asset | Duration | Render Time | Real-Time Factor |
 |---|---:|---:|---:|
-| `sfx-ui-taptic` | 0.55 s | **4.9 ms** | **112×** |
-| `sfx-kill-confirm` | 0.85 s | **10.3 ms** | **82×** |
-| `sfx-railgun-shot` | 1.60 s | **16.7 ms** | **96×** |
-| `sfx-cinematic-braam` | 3.40 s | **75.3 ms** | **45×** |
-| `music-berlin-techno` (full 36-bar song) | 61.76 s | **744.4 ms** | **83×** |
-| `sona reverse tada.wav --mode hifi` | 1.61 s | **34.8 ms** | **95.3% STFT match** |
+| `sfx-ui-taptic` | 0.42 s | 4.9 ms | 86× |
+| `sfx-kill-confirm` | 1.55 s | 20.0 ms | 77× |
+| `sfx-railgun-shot` | 1.49 s | 16.9 ms | 88× |
+| `sfx-cinematic-braam` | 3.40 s | 74.8 ms | 45× |
+| `music-berlin-techno` (full 36-bar song) | 61.76 s | 753 ms | 82× |
 
 ---
 
@@ -204,7 +233,7 @@ src/
 │   └── fft.rs         # Radix-2 Cooley-Tukey FFT & STFT frames
 ├── dsl/               # Lexer, depth-guarded parser, param directives, memory-bounded evaluator
 ├── analysis.rs        # ITU-R BS.1770 LUFS, 6-band FFT, 16x24 2D STFT comparison & QA verdict
-├── reverse.rs         # Bidirectional Audio -> Code (40-partial SMS Hi-Fi + compact Synth modes)
+├── reverse.rs         # Experimental Audio -> Code (partial-tracking Hi-Fi + compact Synth modes)
 ├── pack.rs            # QA-gated sound pack compiler + TypeScript, Godot 4 & Unity C# codegen
 ├── png.rs             # Pure-Rust compressed PNG + Inferno spectrogram & split-screen compare HUD
 ├── wav.rs             # Overflow-safe PCM16, Float32, Float64 & WAVE_FORMAT_EXTENSIBLE codec
