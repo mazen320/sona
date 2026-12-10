@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "sona": {
+      "command": "./target/release/sona",
+      "args": ["mcp"]
+    }
+  }
+}
