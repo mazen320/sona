@@ -3,6 +3,7 @@
 **Procedural sound effects & synth audio as code, for AI agents + Zero-Asset Web Audio.**
 
 [![Live WASM Studio](https://img.shields.io/badge/Try_Live-WASM_Studio-38e0c4?style=for-the-badge)](https://mazen320.github.io/sona/)
+[![Physics Sound Lab](https://img.shields.io/badge/Play_Live-Physics_Sound_Lab-ff6b6b?style=for-the-badge)](https://mazen320.github.io/sona/physics.html)
 [![Zero-Asset Demo](https://img.shields.io/badge/Play_Live-0_Audio_Files_Arcade-a86cff?style=for-the-badge)](https://mazen320.github.io/sona/demo.html)
 [![Zero Deps](https://img.shields.io/badge/Rust_Deps-0_Crates-f5b642?style=for-the-badge)](#architecture)
 [![Safe Rust](https://img.shields.io/badge/engine-forbid(unsafe__code)-38e0c4?style=for-the-badge)](#architecture)
