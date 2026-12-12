@@ -210,6 +210,50 @@
   .ab-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .ab-note { font-family: var(--mono); font-size: 10px; color: var(--muted); }
 
+  /* ADHD-friendly decluttered controls */
+  .main { grid-template-columns: 236px minmax(0, 1fr) 430px; }
+  .more-menu { position: relative; }
+  .more-menu summary {
+    list-style: none; cursor: pointer; font-family: var(--mono); font-size: 11px; font-weight: 600;
+    padding: 7px 10px; border-radius: 6px; border: 1px solid var(--border-hi);
+    background: var(--panel-2); color: var(--text); user-select: none;
+  }
+  .more-menu summary::-webkit-details-marker { display: none; }
+  .more-menu[open] summary, .more-menu summary:hover { border-color: var(--mint); color: #fff; }
+  .more-pop {
+    position: absolute; right: 0; top: calc(100% + 6px); z-index: 80; width: 268px;
+    background: var(--panel); border: 1px solid var(--border-hi); border-radius: 10px;
+    padding: 12px; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .more-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .more-label { font-family: var(--mono); font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+  .more-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .more-actions button, .more-actions a { justify-content: center; text-align: center; }
+  .search-input {
+    width: 100%; padding: 7px 9px; margin-bottom: 8px; border-radius: 6px;
+    border: 1px solid var(--border); background: var(--bg); color: var(--text);
+    font-family: var(--sans); font-size: 12px; outline: none;
+  }
+  .search-input:focus { border-color: var(--mint); }
+  .fx-select {
+    font-family: var(--mono); font-size: 11px; padding: 5px 9px; border-radius: 6px;
+    border: 1px solid var(--border-hi); background: var(--bg); color: var(--mint); outline: none; cursor: pointer;
+  }
+  .fx-select option { background: var(--panel-2); color: var(--text); }
+  .quick-summary {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    padding: 10px 12px; border-radius: 8px; background: var(--panel); border: 1px solid var(--border);
+    font-family: var(--mono); font-size: 11px; color: var(--muted);
+  }
+  .quick-summary strong { color: var(--text); }
+  .lab-link {
+    font-family: var(--mono); font-size: 11px; font-weight: 600; text-decoration: none;
+    border-radius: 6px; border: 1px solid rgba(56, 224, 196, 0.35);
+    background: var(--mint-dim); color: var(--mint); padding: 7px 10px;
+  }
+  .lab-link:hover { border-color: var(--mint); color: #fff; }
+
   @media (max-width: 1180px) { .main { grid-template-columns: 200px minmax(0, 1fr) 360px; } }
 
   /* Narrow viewports: one scrolling column, transport pinned to the bottom edge */
@@ -252,49 +296,63 @@
     <div class="brand">
       <div class="brand-mark"></div>
       <div class="brand-name">SONA</div>
-      <span class="brand-tag" id="wasm-badge">LOADING WASM...</span>
+      <span class="brand-tag" id="wasm-badge">LOADING...</span>
     </div>
     <div class="transport">
       <div class="transport-main">
-        <button class="primary" id="btn-render" title="Ctrl+Enter">RENDER + PLAY</button>
-        <button id="btn-stop">STOP</button>
-        <button id="btn-loop">LOOP</button>
+        <button class="primary" id="btn-render" title="Ctrl+Enter">▶ PLAY</button>
+        <button id="btn-stop" title="Stop">■</button>
+        <button id="btn-loop" title="Loop playback">↻</button>
         <div class="control-group" title="Playback volume (0% mutes)">
           <span class="vol-label">VOL</span>
-          <input id="vol-slider" type="range" min="0" max="100" value="50" aria-label="Volume" style="width:62px;accent-color:var(--mint)" />
+          <input id="vol-slider" type="range" min="0" max="100" value="50" aria-label="Volume" style="width:64px;accent-color:var(--mint)" />
           <span id="vol-readout" style="min-width:28px;color:var(--mint)">50%</span>
         </div>
       </div>
       <div class="transport-more">
-        <div class="control-group">
-          <span>RATE</span>
-          <select id="sample-rate" aria-label="Sample rate">
-            <option value="44100" selected>44.1 kHz</option>
-            <option value="48000">48.0 kHz</option>
-            <option value="22050">22.05 kHz</option>
-          </select>
-        </div>
-        <div class="control-group">
-          <span>SEED</span>
-          <input id="seed-input" type="number" value="42" min="0" aria-label="Seed" />
-          <button class="icon-btn" id="btn-rand-seed" title="Randomize Seed">RNG</button>
-        </div>
-        <div class="control-group" title="Experimental: approximates a short WAV as editable .sona code">
-          <select id="reverse-mode" aria-label="Reverse mode">
-            <option value="hifi" selected>HI-FI SMS</option>
-            <option value="auto">AUTO (HYBRID)</option>
-            <option value="ddsp">FAST DDSP (&lt;200ms)</option>
-            <option value="bank">DDSP BANK (VOICE / FOLEY)</option>
-            <option value="synth">SYNTH PATCH</option>
-          </select>
-          <button class="icon-btn" id="btn-reverse">REVERSE WAV</button>
-          <input id="wav-file-input" type="file" accept=".wav,audio/wav" class="hidden" />
-        </div>
-        <button id="btn-share" title="Copy URL with this patch embedded">SHARE LINK</button>
-        <button id="btn-dl-wav">WAV</button>
-        <button id="btn-dl-png">PROOF PNG</button>
-        <a href="./physics.html" style="font-family:var(--mono);font-size:11px;font-weight:600;text-decoration:none;border-radius:6px;border:1px solid rgba(56,224,196,0.45);background:rgba(56,224,196,0.14);color:#38e0c4;padding:7px 10px;">PHYSICS LAB</a>
-        <a href="./demo.html" style="font-family:var(--mono);font-size:11px;font-weight:600;text-decoration:none;border-radius:6px;border:1px solid rgba(168,108,255,0.45);background:rgba(168,108,255,0.14);color:#d0adff;padding:7px 10px;">ZERO-ASSET DEMO</a>
+        <button id="btn-reverse" title="Drop or pick a WAV file to turn it into editable .sona code">WAV → CODE</button>
+        <input id="wav-file-input" type="file" accept=".wav,audio/wav" class="hidden" />
+        <a href="./physics.html" class="lab-link">PHYSICS LAB</a>
+        <details class="more-menu" id="more-menu">
+          <summary>MORE ▾</summary>
+          <div class="more-pop">
+            <div class="more-actions">
+              <button id="btn-dl-wav">Download WAV</button>
+              <button id="btn-dl-png">Proof PNG</button>
+              <button id="btn-share" title="Copy URL with this patch embedded">Share Link</button>
+              <a href="./demo.html" class="lab-link" style="border-color:rgba(168,108,255,0.45);background:rgba(168,108,255,0.14);color:#d0adff;">Arcade Demo</a>
+            </div>
+            <div class="more-row">
+              <span class="more-label">WAV Mode</span>
+              <div class="control-group">
+                <select id="reverse-mode" aria-label="Reverse mode">
+                  <option value="auto" selected>AUTO (BEST)</option>
+                  <option value="ddsp">FAST (&lt;200ms)</option>
+                  <option value="bank">VOICE / FOLEY</option>
+                  <option value="hifi">HI-FI SMS</option>
+                  <option value="synth">SYNTH PATCH</option>
+                </select>
+              </div>
+            </div>
+            <div class="more-row">
+              <span class="more-label">Sample Rate</span>
+              <div class="control-group">
+                <select id="sample-rate" aria-label="Sample rate">
+                  <option value="44100" selected>44.1 kHz</option>
+                  <option value="48000">48.0 kHz</option>
+                  <option value="22050">22.05 kHz</option>
+                </select>
+              </div>
+            </div>
+            <div class="more-row">
+              <span class="more-label">Seed</span>
+              <div class="control-group">
+                <input id="seed-input" type="number" value="42" min="0" aria-label="Seed" />
+                <button class="icon-btn" id="btn-rand-seed" title="Randomize Seed">RNG</button>
+              </div>
+            </div>
+          </div>
+        </details>
       </div>
     </div>
   </header>
@@ -302,11 +360,12 @@
   <div class="main">
     <aside class="sidebar">
       <div class="sidebar-head">
-        <div class="section-label" id="preset-count-label">Preset Library</div>
+        <div class="section-label" id="preset-count-label">Sounds</div>
+        <input id="preset-search" class="search-input" type="search" placeholder="Search sounds..." aria-label="Search sounds" />
         <div class="cat-tabs" id="cat-tabs">
           <button class="cat-tab active" data-cat="all">ALL</button>
-          <button class="cat-tab" data-cat="sfx">SFX</button>
           <button class="cat-tab" data-cat="ui">UI</button>
+          <button class="cat-tab" data-cat="sfx">SFX</button>
           <button class="cat-tab" data-cat="game">GAME</button>
           <button class="cat-tab" data-cat="music">MUSIC</button>
           <button class="cat-tab" data-cat="ambient">AMBIENT</button>
@@ -318,19 +377,20 @@
     <section class="editor-pane">
       <div class="pane-bar">
         <span><span class="patch-title" id="active-title">ui-confirm.sona</span><span class="edited-tag hidden" id="edited-tag" title="Autosaved in this browser">EDITED</span></span>
-        <div class="snippets">
-          <button class="chip" data-snip="|> ladder(cutoff=lfo(2Hz, 220Hz, 2800Hz), res=0.55)">+ lfo filter</button>
-          <button class="chip" data-snip="|> lpf(cutoff=ramp(200Hz, 5200Hz), q=2.0)">+ sweep</button>
-          <button class="chip" data-snip="|> compress(threshold=-14dB, ratio=4, makeup=2dB)">+ compress</button>
-          <button class="chip" data-snip="|> delay(time=180ms, feedback=0.35, mix=0.28, pingpong=true)">+ delay</button>
-          <button class="chip" data-snip="|> eq(low=2dB, mid=-2dB, high=2.5dB)">+ eq</button>
-          <button class="chip" data-snip="|> transient(attack=1.0, sustain=0.0)">+ transient</button>
-          <button class="chip" data-snip="|> formant(&quot;growl&quot;, mix=0.8, shift=1.0)">+ formant</button>
-          <button class="chip" data-snip="|> comb(280Hz, feedback=0.75, damp=0.35, mix=0.55)">+ comb</button>
-          <button class="chip" data-snip="|> sidechain(repeat(8, 1b, kick()), threshold=-18dB, ratio=6, release=120ms)">+ sidechain</button>
-          <button class="chip" data-snip="|> reverb(room=0.55, damp=0.4, mix=0.3)">+ reverb</button>
-          <button class="chip" data-snip="|> seamless(crossfade=200ms)">+ seamless</button>
-        </div>
+        <select id="fx-select" class="fx-select" aria-label="Add effect">
+          <option value="" selected>+ Add Effect...</option>
+          <option value="|> reverb(room=0.55, damp=0.4, mix=0.3)">Reverb (Space)</option>
+          <option value="|> delay(time=180ms, feedback=0.35, mix=0.28, pingpong=true)">Delay (Echo)</option>
+          <option value="|> eq(low=2dB, mid=-2dB, high=2.5dB)">3-Band EQ</option>
+          <option value="|> lpf(cutoff=ramp(200Hz, 5200Hz), q=2.0)">Filter Sweep</option>
+          <option value="|> ladder(cutoff=lfo(2Hz, 220Hz, 2800Hz), res=0.55)">LFO Wobble Filter</option>
+          <option value="|> compress(threshold=-14dB, ratio=4, makeup=2dB)">Compressor (Punch)</option>
+          <option value="|> transient(attack=1.0, sustain=0.0)">Transient Shaper</option>
+          <option value="|> formant(&quot;growl&quot;, mix=0.8, shift=1.0)">Vowel / Formant</option>
+          <option value="|> comb(280Hz, feedback=0.75, damp=0.35, mix=0.55)">Metallic Comb</option>
+          <option value="|> sidechain(repeat(8, 1b, kick()), threshold=-18dB, ratio=6, release=120ms)">Sidechain Pump</option>
+          <option value="|> seamless(crossfade=200ms)">Seamless Loop</option>
+        </select>
       </div>
       <div id="macro-rack" class="hidden" style="display:flex;flex-wrap:wrap;gap:10px;padding:8px 14px;background:var(--panel-2);border-bottom:1px solid var(--border);align-items:center;"></div>
       <div class="draft-bar hidden" id="draft-bar">
@@ -344,7 +404,7 @@
         <textarea id="code-editor" spellcheck="false"></textarea>
       </div>
       <div class="status-bar">
-        <span id="status-msg" class="status-ok">Initializing client-side Rust WASM engine...</span>
+        <span id="status-msg" class="status-ok">Loading engine...</span>
         <span id="render-stats" style="color:var(--muted)">—</span>
       </div>
     </section>
@@ -352,8 +412,9 @@
     <aside class="cockpit">
       <div class="cockpit-tabs">
         <div class="tab-group">
-          <button class="tab-btn active" data-view="live">LIVE SCOPE</button>
-          <button class="tab-btn" data-view="proof">PROOF PNG</button>
+          <button class="tab-btn active" data-view="live">PLAY</button>
+          <button class="tab-btn" data-view="judge">JUDGE &amp; A/B</button>
+          <button class="tab-btn" data-view="details">DETAILS</button>
         </div>
         <span id="qa-badge" class="qa-badge qa-pass">QA PASS</span>
       </div>
@@ -362,54 +423,65 @@
         <div class="card ab-bar hidden" id="ab-bar">
           <button id="btn-ab-original" aria-pressed="false" title="Play the WAV you dropped in">A: ORIGINAL</button>
           <button id="btn-ab-reversed" aria-pressed="true" title="Play the .sona code in the editor">B: REVERSED</button>
-          <span class="ab-note">Switches mid-playback. Meters below describe B.</span>
+          <span class="ab-note">Compare original WAV vs generated code.</span>
         </div>
+
         <div id="view-live" style="display:flex;flex-direction:column;gap:12px;">
           <div class="card">
             <div class="card-title">
-              <span>STEREO WAVEFORM (CLICK TO PLAY/SEEK)</span>
+              <span>WAVEFORM (CLICK TO PLAY)</span>
               <span id="time-readout" style="color:var(--mint)">0.00s / 0.00s</span>
             </div>
             <canvas id="wave-canvas" width="900" height="256"></canvas>
           </div>
 
+          <div class="quick-summary" id="quick-summary">
+            <span>Loudness: <strong id="q-lufs">—</strong></span>
+            <span>Peak: <strong id="q-peak">—</strong></span>
+            <span>Clips: <strong id="q-clip" style="color:var(--mint)">0</strong></span>
+          </div>
+
           <div class="card">
             <div class="card-title">
-              <span>REAL-TIME FFT SPECTRUM</span>
-              <span style="color:var(--dim)">100% CLIENT-SIDE WASM + WEB AUDIO</span>
+              <span>SPECTROGRAM PROOF</span>
+              <span style="color:var(--dim)">100% LOCAL WASM</span>
+            </div>
+            <img id="proof-img" alt="Acoustic spectrogram and waveform proof" />
+          </div>
+        </div>
+
+        <div id="view-judge" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
+          <section class="card" id="judge" aria-label="Judge and blind A/B"></section>
+        </div>
+
+        <div id="view-details" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
+          <div class="card">
+            <div class="card-title">
+              <span>LIVE FFT SPECTRUM</span>
+              <span style="color:var(--dim)">REAL-TIME</span>
             </div>
             <canvas id="fft-canvas" width="900" height="224"></canvas>
           </div>
-        </div>
 
-        <div id="view-proof" class="card hidden">
-          <div class="card-title">
-            <span>PURE-RUST ACOUSTIC PROOF (GENERATED IN WASM)</span>
-            <span style="color:var(--mint)">1120 × 580</span>
+          <div class="metrics-grid">
+            <div class="metric"><div class="metric-k">Integrated</div><div class="metric-v accent" id="m-lufs">—</div></div>
+            <div class="metric"><div class="metric-k">Sample Peak</div><div class="metric-v" id="m-peak">—</div></div>
+            <div class="metric"><div class="metric-k">Centroid</div><div class="metric-v" id="m-cent">—</div></div>
+            <div class="metric"><div class="metric-k">Crest Factor</div><div class="metric-v" id="m-crest">—</div></div>
+            <div class="metric"><div class="metric-k">Stereo Corr</div><div class="metric-v" id="m-corr">—</div></div>
+            <div class="metric"><div class="metric-k">Clipping</div><div class="metric-v" id="m-clip">0</div></div>
           </div>
-          <img id="proof-img" alt="Acoustic spectrogram and waveform proof" />
-        </div>
 
-        <section class="card" id="judge" aria-label="Judge and blind A/B"></section>
-
-        <div class="metrics-grid">
-          <div class="metric"><div class="metric-k">Integrated</div><div class="metric-v accent" id="m-lufs">—</div></div>
-          <div class="metric"><div class="metric-k">Sample Peak</div><div class="metric-v" id="m-peak">—</div></div>
-          <div class="metric"><div class="metric-k">Centroid</div><div class="metric-v" id="m-cent">—</div></div>
-          <div class="metric"><div class="metric-k">Crest Factor</div><div class="metric-v" id="m-crest">—</div></div>
-          <div class="metric"><div class="metric-k">Stereo Corr</div><div class="metric-v" id="m-corr">—</div></div>
-          <div class="metric"><div class="metric-k">Clipping</div><div class="metric-v" id="m-clip">0</div></div>
-        </div>
-
-        <div class="card">
-          <div class="card-title">
-            <span>6-BAND SPECTRAL BALANCE</span>
-            <span style="color:var(--dim)">20 HZ — 20 KHZ</span>
+          <div class="card">
+            <div class="card-title">
+              <span>6-BAND BALANCE</span>
+              <span style="color:var(--dim)">20 HZ — 20 KHZ</span>
+            </div>
+            <div class="bands" id="band-meters"></div>
           </div>
-          <div class="bands" id="band-meters"></div>
-        </div>
 
-        <div class="qa-notes" id="qa-notes"></div>
+          <div class="qa-notes" id="qa-notes"></div>
+        </div>
       </div>
     </aside>
   </div>
@@ -738,6 +810,15 @@ function insertSnippet(snippet, label) {
 document.querySelectorAll('.chip').forEach(btn => {
   btn.onclick = () => insertSnippet(btn.dataset.snip, btn.textContent.replace('+', '').trim());
 });
+const fxSelect = el('fx-select');
+if (fxSelect) {
+  fxSelect.onchange = () => {
+    if (!fxSelect.value) return;
+    const label = fxSelect.options[fxSelect.selectedIndex].textContent;
+    insertSnippet(fxSelect.value, label);
+    fxSelect.value = '';
+  };
+}
 // --- end of shared block ----------------------------------------------------
 
 function base64ToBytes(b64) {
@@ -785,9 +866,9 @@ async function boot() {
   try {
     state.sona = await loadSona('./sona.wasm');
     const kb = (state.sona.wasmBytes / 1024).toFixed(0);
-    el('wasm-badge').textContent = `WASM v${state.sona.version()} · ${kb} KB · CLIENT-SIDE`;
+    el('wasm-badge').textContent = `v${state.sona.version()} · LOCAL`;
     state.presets = state.sona.presets();
-    el('preset-count-label').textContent = `Preset Library (${state.presets.length})`;
+    el('preset-count-label').textContent = `Sounds (${state.presets.length})`;
 
     const shared = decodePatchHash();
     const wanted = new URLSearchParams(location.search).get('preset');
@@ -812,9 +893,11 @@ function renderPresetList() {
   const list = el('preset-list');
   const { scrollTop, scrollLeft } = list;
   list.innerHTML = '';
-  const filtered = state.activeCat === 'all'
-    ? state.presets
-    : state.presets.filter(p => p.category === state.activeCat);
+  const q = (el('preset-search')?.value || '').trim().toLowerCase();
+  const filtered = state.presets.filter(p =>
+    (state.activeCat === 'all' || p.category === state.activeCat) &&
+    (!q || p.name.toLowerCase().includes(q) || p.description.toLowerCase().includes(q))
+  );
 
   for (const p of filtered) {
     const btn = document.createElement('button');
@@ -1102,6 +1185,12 @@ function updateTelemetry(a) {
 
   el('m-lufs').textContent = a.integrated_lufs.toFixed(1) + ' LUFS';
   el('m-peak').textContent = a.peak_dbfs.toFixed(1) + ' dBFS';
+  if (el('q-lufs')) el('q-lufs').textContent = a.integrated_lufs.toFixed(1) + ' LUFS';
+  if (el('q-peak')) el('q-peak').textContent = a.peak_dbfs.toFixed(1) + ' dBFS';
+  if (el('q-clip')) {
+    el('q-clip').textContent = String(a.clipping_samples);
+    el('q-clip').style.color = a.clipping_samples > 0 ? 'var(--red)' : 'var(--mint)';
+  }
   el('m-cent').textContent = Math.round(a.spectral_centroid_hz) + ' Hz';
   el('m-crest').textContent = a.crest_factor_db.toFixed(1) + ' dB';
   el('m-corr').textContent = (a.stereo_correlation >= 0 ? '+' : '') + a.stereo_correlation.toFixed(2);
@@ -1224,13 +1313,21 @@ document.querySelectorAll('.cat-tab').forEach(btn => {
   };
 });
 
+if (el('preset-search')) el('preset-search').oninput = renderPresetList;
+
+document.addEventListener('click', (e) => {
+  const menu = el('more-menu');
+  if (menu && menu.open && !menu.contains(e.target)) menu.open = false;
+});
+
 document.querySelectorAll('.tab-btn').forEach(btn => {
   btn.onclick = () => {
     document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
     btn.classList.add('active');
     const v = btn.dataset.view;
     el('view-live').classList.toggle('hidden', v !== 'live');
-    el('view-proof').classList.toggle('hidden', v !== 'proof');
+    el('view-judge').classList.toggle('hidden', v !== 'judge');
+    el('view-details').classList.toggle('hidden', v !== 'details');
   };
 });
 
