@@ -8,50 +8,67 @@
 //!   - `sona_presets() -> u64`                  (packed `(ptr << 32) | len` UTF-8 JSON)
 //!   - `sona_version() -> u64`                  (packed `(ptr << 32) | len` UTF-8 string)
 
-use std::alloc::{Layout, alloc, dealloc};
-use std::slice;
+use std::cell::RefCell;
+use std::collections::HashMap;
 
-use sona::analysis;
-use sona::decompile::ddsp::{self, Strategy};
-use sona::dsl::{self, RenderOptions};
-use sona::json::{self, Json, base64_encode};
-use sona::png;
-use sona::presets::PRESETS;
-use sona::reverse::{self, ReverseMode, ReverseOptions};
-use sona::wav::{self, WavFormat};
+// Compile the same engine sources as the native library without a Cargo dependency.
+#[path = "../../../src/lib.rs"]
+mod engine;
+pub use engine::*;
+
+use crate::decompile::ddsp::{self as ddsp_fit, Strategy};
+use crate::dsl::RenderOptions;
+use crate::json::{Json, base64_encode};
+use crate::presets::PRESETS;
+use crate::reverse::{ReverseMode, ReverseOptions};
+use crate::wav::WavFormat;
+
+thread_local! {
+    static BYTES: RefCell<HashMap<usize, Box<[u8]>>> = RefCell::default();
+    static PATCH: RefCell<Option<dsl::ast::Program>> = const { RefCell::new(None) };
+    static PCM: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
+}
+
+fn keep_bytes(mut bytes: Box<[u8]>) -> *mut u8 {
+    let ptr = bytes.as_mut_ptr();
+    BYTES.with_borrow_mut(|buffers| buffers.insert(ptr as usize, bytes));
+    ptr
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sona_alloc(len: usize) -> *mut u8 {
-    let size = len.max(1);
-    let layout = match Layout::from_size_align(size, 1) {
-        Ok(l) => l,
-        Err(_) => return std::ptr::null_mut(),
-    };
-    unsafe { alloc(layout) }
+    let mut bytes = Vec::new();
+    if bytes.try_reserve_exact(len.max(1)).is_err() {
+        return std::ptr::null_mut();
+    }
+    bytes.resize(len.max(1), 0);
+    keep_bytes(bytes.into_boxed_slice())
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sona_free(ptr: *mut u8, len: usize) {
-    if ptr.is_null() {
-        return;
-    }
-    let size = len.max(1);
-    if let Ok(layout) = Layout::from_size_align(size, 1) {
-        unsafe { dealloc(ptr, layout) }
-    }
+    BYTES.with_borrow_mut(|buffers| {
+        if buffers
+            .get(&(ptr as usize))
+            .is_some_and(|bytes| bytes.len() == len.max(1))
+        {
+            buffers.remove(&(ptr as usize));
+        }
+    });
+}
+
+fn read_bytes(ptr: *const u8, len: usize) -> Option<Vec<u8>> {
+    BYTES.with_borrow(|buffers| Some(buffers.get(&(ptr as usize))?.get(..len)?.to_vec()))
 }
 
 fn return_string(s: String) -> u64 {
-    let bytes = s.into_bytes();
-    let len = bytes.len();
-    let ptr = sona_alloc(len);
-    if ptr.is_null() {
-        return 0;
-    }
-    unsafe {
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, len);
-    }
-    ((ptr as u64) << 32) | (len as u64)
+    let len = s.len();
+    let ptr = keep_bytes(s.into_bytes().into_boxed_slice());
+    ((ptr as u64) << 32) | len as u64
+}
+
+fn return_error(error: impl Into<String>) -> u64 {
+    return_string(Json::obj([("error", Json::str(error.into()))]).to_compact_string())
 }
 
 #[unsafe(no_mangle)]
@@ -82,8 +99,10 @@ pub extern "C" fn sona_render(req_ptr: *const u8, req_len: usize) -> u64 {
             Json::obj([("error", Json::str("Empty request"))]).to_compact_string(),
         );
     }
-    let slice = unsafe { slice::from_raw_parts(req_ptr, req_len) };
-    let req_str = match std::str::from_utf8(slice) {
+    let Some(bytes) = read_bytes(req_ptr, req_len) else {
+        return return_error("Invalid request buffer");
+    };
+    let req_str = match std::str::from_utf8(&bytes) {
         Ok(s) => s,
         Err(_) => {
             return return_string(
@@ -222,10 +241,14 @@ pub extern "C" fn sona_reverse_mode(wav_ptr: *const u8, wav_len: usize, mode_fla
         _ => None,
     };
     if ddsp_strategy.is_some() && wav_len > 4 * 1024 * 1024 {
-        return return_string(Json::obj([("error", Json::str("DDSP WAV exceeds 4 MiB"))]).to_compact_string());
+        return return_string(
+            Json::obj([("error", Json::str("DDSP WAV exceeds 4 MiB"))]).to_compact_string(),
+        );
     }
-    let wav_bytes = unsafe { slice::from_raw_parts(wav_ptr, wav_len) };
-    let reference = match wav::decode_wav(wav_bytes) {
+    let Some(wav_bytes) = read_bytes(wav_ptr, wav_len) else {
+        return return_error("Invalid WAV buffer");
+    };
+    let reference = match wav::decode_wav(&wav_bytes) {
         Ok(b) => b,
         Err(e) => {
             return return_string(
@@ -235,7 +258,7 @@ pub extern "C" fn sona_reverse_mode(wav_ptr: *const u8, wav_len: usize, mode_fla
         }
     };
     if let Some(strategy) = ddsp_strategy {
-        let response = match ddsp::decompile(&reference, strategy) {
+        let response = match ddsp_fit::decompile(&reference, strategy) {
             Ok(code) => Json::obj([("ok", Json::Bool(true)), ("code", Json::str(code))]),
             Err(error) => Json::obj([("error", Json::str(error))]),
         };
@@ -286,4 +309,100 @@ pub extern "C" fn sona_reverse_mode(wav_ptr: *const u8, wav_len: usize, mode_fla
         ("comparison", res.comparison.to_json()),
     ]);
     return_string(resp.to_compact_string())
+}
+
+/// Compile and audition a patch before replacing the current live program.
+#[unsafe(no_mangle)]
+pub extern "C" fn sona_impact_compile(ptr: *const u8, len: usize) -> u64 {
+    let result = (|| {
+        let bytes = read_bytes(ptr, len).ok_or("Invalid patch buffer")?;
+        let code = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
+        let program = dsl::parser::parse(code)?;
+        render_impact(&program, [0.65, 1.0, 1.0, 0.08])?;
+        PATCH.with_borrow_mut(|patch| *patch = Some(program));
+        Ok::<_, String>(())
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(error) => return_error(error),
+    }
+}
+
+const IMPACT_RATE: u32 = 24_000;
+
+fn render_impact(
+    program: &dsl::ast::Program,
+    controls: [f32; 4],
+) -> Result<crate::dsp::AudioBuffer, String> {
+    let vars = ["force", "damping", "size", "room"]
+        .into_iter()
+        .zip(controls)
+        .filter(|(name, _)| program.params.iter().any(|param| param.name == *name))
+        .map(|(name, value)| (name.to_owned(), value.to_string()))
+        .collect();
+    dsl::eval::eval_program(
+        program,
+        &RenderOptions {
+            sample_rate_override: Some(IMPACT_RATE),
+            seed_override: None,
+            vars,
+        },
+    )
+}
+
+/// Return packed (left-channel pointer, frames). Right channel follows left.
+/// Borrowed PCM remains valid until the next successful trigger.
+#[unsafe(no_mangle)]
+pub extern "C" fn sona_impact_trigger(force: f32, damping: f32, size: f32, room: f32) -> u64 {
+    let controls = [force, damping, size, room];
+    if !controls.iter().all(|value| value.is_finite()) {
+        return 0;
+    }
+    let Some(buffer) = PATCH.with_borrow(|patch| render_impact(patch.as_ref()?, controls).ok())
+    else {
+        return 0;
+    };
+    PCM.with_borrow_mut(|pcm| {
+        pcm.clear();
+        pcm.extend_from_slice(&buffer.left);
+        pcm.extend_from_slice(&buffer.right);
+        ((pcm.as_ptr() as u64) << 32) | buffer.len() as u64
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sona_impact_rate() -> u32 {
+    IMPACT_RATE
+}
+
+/// Fit two uploaded takes, returning only editable source and fit metadata.
+#[unsafe(no_mangle)]
+pub extern "C" fn sona_impact_fit(
+    soft: *const u8,
+    soft_len: usize,
+    hard: *const u8,
+    hard_len: usize,
+) -> u64 {
+    let result = (|| {
+        let decode = |ptr, len| {
+            if len > 4 * 1024 * 1024 {
+                return Err("Each take must be 4 MiB or smaller".to_string());
+            }
+            let bytes = read_bytes(ptr, len).ok_or("Invalid take buffer")?;
+            wav::decode_wav(&bytes)
+        };
+        crate::machine::fit_sound_machine(
+            &[decode(soft, soft_len)?],
+            &[decode(hard, hard_len)?],
+            &crate::machine::FitOptions {
+                label: "Custom material".into(),
+                duration_sec: Some(0.65),
+                ..Default::default()
+            },
+        )
+    })();
+    match result {
+        Ok(fit) => return_string(fit.to_json().to_compact_string()),
+        Err(error) => return_error(error),
+    }
 }
