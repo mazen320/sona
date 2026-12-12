@@ -42,8 +42,44 @@ export async function loadSona(wasmUrl = './sona.wasm') {
     return str;
   }
 
+  const { sona_impact_compile, sona_impact_trigger, sona_impact_rate, sona_impact_fit } = instance.exports;
+
+  function withBytes(bytes, callback) {
+    const ptr = sona_alloc(bytes.length);
+    if (!ptr) throw new Error('WASM allocation failed');
+    try {
+      new Uint8Array(memory.buffer, ptr, bytes.length).set(bytes);
+      return callback(ptr, bytes.length);
+    } finally {
+      sona_free(ptr, bytes.length);
+    }
+  }
+
   return {
     wasmBytes,
+    compileImpact(code) {
+      const result = withBytes(encoder.encode(code), sona_impact_compile);
+      if (result) throw new Error(JSON.parse(readAndFreePacked(result)).error);
+    },
+    triggerImpact(force, damping, size, room) {
+      const packed = sona_impact_trigger(force, damping, size, room);
+      if (!packed) throw new Error('Impact patch could not render with these controls');
+      const ptr = Number(packed >> 32n);
+      const frames = Number(packed & 0xffff_ffffn);
+      // Borrowed views must be copied before the next trigger or WASM memory growth.
+      return {
+        left: new Float32Array(memory.buffer, ptr, frames),
+        right: new Float32Array(memory.buffer, ptr + frames * 4, frames),
+        sampleRate: sona_impact_rate(),
+      };
+    },
+    fitImpact(soft, hard) {
+      const packed = withBytes(soft, (softPtr, softLength) =>
+        withBytes(hard, (hardPtr, hardLength) => sona_impact_fit(softPtr, softLength, hardPtr, hardLength)));
+      const result = JSON.parse(readAndFreePacked(packed));
+      if (result.error) throw new Error(result.error);
+      return result;
+    },
     version() {
       return readAndFreePacked(sona_version());
     },

@@ -9,4 +9,3 @@ license = "MIT"
 crate-type = ["cdylib"]
 
 [dependencies]
-sona = { path = "../.." }
