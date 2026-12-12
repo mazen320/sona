@@ -1025,3 +1025,91 @@ mix(zap, body, air) |> normalize(-14LUFS) |> limit(-1.2dB)
     assert_eq!(qa.verdict, "pass", "QA failed: {:?}", qa.notes);
     assert_eq!(qa.clipping_samples, 0);
 }
+
+#[test]
+fn test_v08_agent_vision_telemetry_zoom_compare_and_verify() {
+    // 1. Late high-frequency tone at 8.5s in a 10s buffer must be detected (old 256-frame cap stopped at ~6s).
+    let sr = 44_100u32;
+    let total = sr as usize * 10;
+    let mut late = sona::dsp::AudioBuffer::silence(sr, total);
+    let tone_start = sr as usize * 8 + sr as usize / 2;
+    for i in tone_start..total {
+        let t = i as f64 / sr as f64;
+        let s = (0.4 * (std::f64::consts::TAU * 8000.0 * t).sin()) as f32;
+        late.left[i] = s;
+        late.right[i] = s;
+    }
+    let late_rep = analysis::analyze(&late);
+    assert!(late_rep.coverage_sec >= 9.9, "expected full coverage, got {}", late_rep.coverage_sec);
+    assert!(
+        late_rep.bands_db.air_6k_20k > -55.0,
+        "late 8kHz tone at 8.5s should be visible in air band, got {:.1} dB",
+        late_rep.bands_db.air_6k_20k
+    );
+
+    // 2. Timestamped clip_span + click detection + hf_diff + absolute timestamps on --from/--to zoom.
+    let mut dirty = dsl::render_source(
+        "duration 500ms; sine(440Hz) |> env(5ms, 450ms) |> gain(-6dB)",
+        &RenderOptions::default(),
+    )
+    .expect("render clean tone");
+    // Inject a 1-sample click at 250ms and a left-channel clip span at 320..322ms.
+    let click_i = (sr as f64 * 0.250) as usize;
+    dirty.left[click_i] = 0.92;
+    dirty.right[click_i] = 0.92;
+    let clip0 = (sr as f64 * 0.320) as usize;
+    let clip1 = (sr as f64 * 0.322) as usize;
+    for i in clip0..clip1 {
+        dirty.left[i] = 1.0;
+    }
+    let (_, zoom_rep) = analysis::analyze_window(&dirty, Some(200.0), Some(400.0)).expect("zoom window");
+    assert!((zoom_rep.window_from_ms - 200.0).abs() < 1.0);
+    assert!((zoom_rep.window_to_ms - 400.0).abs() < 1.0);
+    assert!(zoom_rep.hf_diff_max > 0.35, "expected high hf_diff_max, got {}", zoom_rep.hf_diff_max);
+    assert!(
+        zoom_rep.events.iter().any(|e| e.kind == "click" && (e.t_start_ms - 250.0).abs() < 2.0),
+        "expected click event at ~250ms, got {:?}",
+        zoom_rep.events
+    );
+    assert!(
+        zoom_rep
+            .events
+            .iter()
+            .any(|e| e.kind == "clip_span" && e.channel == "L" && (e.t_start_ms - 320.0).abs() < 2.0),
+        "expected L clip_span at ~320ms, got {:?}",
+        zoom_rep.events
+    );
+
+    // 3. Deterministic --verify assertions catch failures with exact intervals and pass clean renders.
+    let v_fail = analysis::verify_report(&zoom_rep, "clip=0,no_clicks,hf_diff<0.35").expect("verify fail");
+    assert!(!v_fail.passed);
+    assert!(v_fail.checks.iter().all(|c| !c.passed));
+    assert!(!v_fail.checks[0].failing_intervals_ms.is_empty());
+
+    let clean = dsl::render_source(
+        "duration 400ms; sine(330Hz) |> env(5ms, 320ms) |> fade(out=30ms) |> normalize(-14LUFS) |> limit(-1.2dB)",
+        &RenderOptions::default(),
+    )
+    .expect("render clean");
+    let clean_rep = analysis::analyze(&clean);
+    let v_pass = analysis::verify_report(&clean_rep, "pass,clip=0,no_clicks,lufs=-16..-12,peak<-1.0")
+        .expect("verify pass");
+    assert!(v_pass.passed, "expected clean render to pass verify: {:?}", v_pass.checks);
+
+    // 4. Compare reports timing lag_ms, localized worst_cells, and renders signed-residual compare PNG.
+    let delayed = dsl::render_source(
+        "duration 400ms; at(35ms, sine(330Hz) |> env(5ms, 320ms)) |> lpf(180Hz) |> fade(out=30ms) |> normalize(-14LUFS) |> limit(-1.2dB)",
+        &RenderOptions::default(),
+    )
+    .expect("render delayed");
+    let cmp = analysis::compare(&clean, &delayed);
+    assert!(
+        (cmp.lag_ms - 35.0).abs() <= 4.0,
+        "expected ~+35ms lag, got {:.1}ms",
+        cmp.lag_ms
+    );
+    assert!(!cmp.worst_cells.is_empty(), "expected localized worst_cells");
+    let diff_png = sona::png::render_compare_png(&clean, &delayed, &cmp, "ZOOM COMPARE TEST", None);
+    assert!(diff_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+}
+

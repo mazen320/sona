@@ -236,7 +236,15 @@ fn tool_render(args: &Json) -> Json {
         written_png = Some(png_path.to_string());
     }
 
-    let summary = Json::obj([
+    let verify_rep = match args.get("verify").and_then(|v| v.as_str()) {
+        Some(rules) => match analysis::verify_report(&report, rules) {
+            Ok(v) => Some(v),
+            Err(e) => return tool_text(&format!("Verify parse error: {}", e), true),
+        },
+        None => None,
+    };
+
+    let mut summary_fields = vec![
         ("status", Json::str("ok")),
         ("wav_bytes", Json::num(wav_bytes.len() as f64)),
         (
@@ -248,7 +256,12 @@ fn tool_render(args: &Json) -> Json {
             written_png.map(Json::String).unwrap_or(Json::Null),
         ),
         ("analysis", report.to_json()),
-    ]);
+    ];
+    let verify_failed = verify_rep.as_ref().map(|v| !v.passed).unwrap_or(false);
+    if let Some(v) = verify_rep {
+        summary_fields.push(("verify", v.to_json()));
+    }
+    let summary = Json::obj(summary_fields);
 
     let mut content = vec![Json::obj([
         ("type", Json::str("text")),
@@ -265,7 +278,10 @@ fn tool_render(args: &Json) -> Json {
         }
     }
 
-    Json::obj([("content", Json::Array(content)), ("isError", Json::Bool(false))])
+    Json::obj([
+        ("content", Json::Array(content)),
+        ("isError", Json::Bool(verify_failed)),
+    ])
 }
 
 fn tool_inspect(args: &Json) -> Json {
@@ -277,19 +293,43 @@ fn tool_inspect(args: &Json) -> Json {
         Ok(b) => b,
         Err(e) => return tool_text(&format!("Could not read '{}': {}", path, e), true),
     };
-    let buf = match wav::decode_wav(&bytes) {
+    let raw_buf = match wav::decode_wav(&bytes) {
         Ok(b) => b,
         Err(e) => return tool_text(&format!("WAV decode error: {}", e), true),
     };
-    let report = analysis::analyze(&buf);
+    let from_ms = args.get("from_ms").and_then(|v| v.as_f64());
+    let to_ms = args.get("to_ms").and_then(|v| v.as_f64());
+    let (buf, report) = if from_ms.is_some() || to_ms.is_some() {
+        match analysis::analyze_window(&raw_buf, from_ms, to_ms) {
+            Ok(pair) => pair,
+            Err(e) => return tool_text(&e, true),
+        }
+    } else {
+        let rep = analysis::analyze(&raw_buf);
+        (raw_buf, rep)
+    };
+    let verify_rep = match args.get("verify").and_then(|v| v.as_str()) {
+        Some(rules) => match analysis::verify_report(&report, rules) {
+            Ok(v) => Some(v),
+            Err(e) => return tool_text(&format!("Verify parse error: {}", e), true),
+        },
+        None => None,
+    };
+    let verify_failed = verify_rep.as_ref().map(|v| !v.passed).unwrap_or(false);
     let include_img = args
         .get("include_proof_image")
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
 
+    let payload = if let Some(v) = verify_rep {
+        Json::obj([("analysis", report.to_json()), ("verify", v.to_json())])
+    } else {
+        report.to_json()
+    };
+
     let mut content = vec![Json::obj([
         ("type", Json::str("text")),
-        ("text", Json::str(report.to_json().to_pretty_string())),
+        ("text", Json::str(payload.to_pretty_string())),
     ])];
 
     if include_img || args.get("output_png").is_some() {
@@ -306,7 +346,10 @@ fn tool_inspect(args: &Json) -> Json {
         }
     }
 
-    Json::obj([("content", Json::Array(content)), ("isError", Json::Bool(false))])
+    Json::obj([
+        ("content", Json::Array(content)),
+        ("isError", Json::Bool(verify_failed)),
+    ])
 }
 
 fn tool_compare(args: &Json) -> Json {
@@ -359,8 +402,40 @@ fn tool_compare(args: &Json) -> Json {
         return tool_text("Provide 'candidate_wav', 'code', or 'candidate_preset'", true);
     };
 
-    let report = analysis::compare(&ref_buf, &cand_buf);
-    tool_text(&report.to_json().to_pretty_string(), false)
+    let from_ms = args.get("from_ms").and_then(|v| v.as_f64());
+    let to_ms = args.get("to_ms").and_then(|v| v.as_f64());
+    let (r_buf, c_buf, report) = if from_ms.is_some() || to_ms.is_some() {
+        match analysis::compare_window(&ref_buf, &cand_buf, from_ms, to_ms) {
+            Ok(triple) => triple,
+            Err(e) => return tool_text(&e, true),
+        }
+    } else {
+        let rep = analysis::compare(&ref_buf, &cand_buf);
+        (ref_buf, cand_buf, rep)
+    };
+
+    let include_img = args
+        .get("include_proof_image")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let mut content = vec![Json::obj([
+        ("type", Json::str("text")),
+        ("text", Json::str(report.to_json().to_pretty_string())),
+    ])];
+    if include_img || args.get("output_png").is_some() {
+        let png_bytes = png::render_compare_png(&r_buf, &c_buf, &report, "MCP COMPARE", None);
+        if let Some(out_png) = args.get("output_png").and_then(|v| v.as_str()) {
+            let _ = fs::write(out_png, &png_bytes);
+        }
+        if include_img {
+            content.push(Json::obj([
+                ("type", Json::str("image")),
+                ("data", Json::str(base64_encode(&png_bytes))),
+                ("mimeType", Json::str("image/png")),
+            ]));
+        }
+    }
+    Json::obj([("content", Json::Array(content)), ("isError", Json::Bool(false))])
 }
 
 fn tool_reverse(args: &Json) -> Json {
@@ -635,6 +710,7 @@ fn tools_schema() -> Json {
                             ("sample_rate", Json::obj([("type", Json::str("integer")), ("description", Json::str("Sample rate override (default 44100)"))])),
                             ("seed", Json::obj([("type", Json::str("integer")), ("description", Json::str("Deterministic RNG seed override"))])),
                             ("title", Json::obj([("type", Json::str("string")), ("description", Json::str("Title displayed on visual proof HUD"))])),
+                            ("verify", Json::obj([("type", Json::str("string")), ("description", Json::str("Optional comma-separated QA assertions (e.g. 'clip=0,no_clicks,lufs=-16..-12,peak<-1.0,hf_diff<0.35')"))])),
                             ("include_proof_image", Json::obj([("type", Json::str("boolean")), ("description", Json::str("Return inline PNG spectrogram image (default true)"))])),
                         ]),
                     ),
@@ -645,7 +721,7 @@ fn tools_schema() -> Json {
             ("name", Json::str("sona_inspect")),
             (
                 "description",
-                Json::str("Analyze any existing WAV file on disk for LUFS loudness, true peak, clipping, spectral bands, onsets, stereo correlation, and optional visual spectrogram PNG."),
+                Json::str("Analyze any existing WAV file on disk (or frame-exact [from_ms, to_ms] zoom window) for LUFS loudness, true peak, timestamped clipping/click/onset events, hf_diff, spectral bands, stereo correlation, optional --verify assertions, and annotated spectrogram PNG."),
             ),
             (
                 "inputSchema",
@@ -656,6 +732,9 @@ fn tools_schema() -> Json {
                         "properties",
                         Json::obj([
                             ("wav_path", Json::obj([("type", Json::str("string")), ("description", Json::str("Path to WAV file"))])),
+                            ("from_ms", Json::obj([("type", Json::str("number")), ("description", Json::str("Optional start time in ms for frame-exact zoom window"))])),
+                            ("to_ms", Json::obj([("type", Json::str("number")), ("description", Json::str("Optional end time in ms for frame-exact zoom window"))])),
+                            ("verify", Json::obj([("type", Json::str("string")), ("description", Json::str("Optional comma-separated assertions (e.g. 'clip=0,no_clicks,lufs=-16..-12')"))])),
                             ("output_png", Json::obj([("type", Json::str("string")), ("description", Json::str("Optional path to save proof PNG"))])),
                             ("include_proof_image", Json::obj([("type", Json::str("boolean")), ("description", Json::str("Return inline PNG spectrogram (default true)"))])),
                         ]),
@@ -667,7 +746,7 @@ fn tools_schema() -> Json {
             ("name", Json::str("sona_compare")),
             (
                 "description",
-                Json::str("Compare a candidate WAV or .sona script against a reference WAV or preset. Returns perceptual spectral similarity (0-100%), envelope similarity, LUFS/peak/centroid/duration deltas, and actionable DSP tuning hints."),
+                Json::str("Compare a candidate WAV or .sona script against a reference WAV or preset (full clip or [from_ms, to_ms] window). Returns perceptual/spectral/envelope similarity, lag_ms, localized worst_cells time-frequency dB deltas, actionable hints, and optional signed-residual compare PNG."),
             ),
             (
                 "inputSchema",
@@ -681,6 +760,10 @@ fn tools_schema() -> Json {
                             ("candidate_wav", Json::obj([("type", Json::str("string")), ("description", Json::str("Path to candidate WAV file"))])),
                             ("code", Json::obj([("type", Json::str("string")), ("description", Json::str("Optional inline .sona script rendered as candidate"))])),
                             ("candidate_preset", Json::obj([("type", Json::str("string")), ("description", Json::str("Optional built-in preset name as candidate"))])),
+                            ("from_ms", Json::obj([("type", Json::str("number")), ("description", Json::str("Optional start time in ms for zoomed comparison"))])),
+                            ("to_ms", Json::obj([("type", Json::str("number")), ("description", Json::str("Optional end time in ms for zoomed comparison"))])),
+                            ("output_png", Json::obj([("type", Json::str("string")), ("description", Json::str("Optional path to save split-screen + signed-residual compare PNG"))])),
+                            ("include_proof_image", Json::obj([("type", Json::str("boolean")), ("description", Json::str("Return inline split-screen + signed-residual compare PNG (default false)"))])),
                         ]),
                     ),
                 ]),

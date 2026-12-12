@@ -17,8 +17,101 @@ pub struct BandEnergy {
 }
 
 #[derive(Debug, Clone)]
+pub struct AudioEvent {
+    pub t_start_ms: f64,
+    pub t_end_ms: f64,
+    pub kind: String,    // "clip_span" | "click" | "onset"
+    pub channel: String, // "L" | "R" | "LR" | "mix"
+    pub severity: f64,
+    pub detail: String,
+}
+
+impl AudioEvent {
+    pub fn to_json(&self) -> Json {
+        Json::obj([
+            ("t_start_ms", Json::num(round1(self.t_start_ms))),
+            ("t_end_ms", Json::num(round1(self.t_end_ms))),
+            ("kind", Json::str(&self.kind)),
+            ("channel", Json::str(&self.channel)),
+            ("severity", Json::num(round3(self.severity))),
+            ("detail", Json::str(&self.detail)),
+        ])
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CompareCell {
+    pub t_start_ms: f64,
+    pub t_end_ms: f64,
+    pub band_lo_hz: f64,
+    pub band_hi_hz: f64,
+    pub delta_db: f64,
+    pub likely_cause: String,
+}
+
+impl CompareCell {
+    pub fn to_json(&self) -> Json {
+        Json::obj([
+            ("t_start_ms", Json::num(round1(self.t_start_ms))),
+            ("t_end_ms", Json::num(round1(self.t_end_ms))),
+            ("band_lo_hz", Json::num(round1(self.band_lo_hz))),
+            ("band_hi_hz", Json::num(round1(self.band_hi_hz))),
+            ("delta_db", Json::num(round1(self.delta_db))),
+            ("likely_cause", Json::str(&self.likely_cause)),
+        ])
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct VerifyCheck {
+    pub expr: String,
+    pub passed: bool,
+    pub measured: String,
+    pub threshold: String,
+    pub failing_intervals_ms: Vec<[f64; 2]>,
+}
+
+impl VerifyCheck {
+    pub fn to_json(&self) -> Json {
+        Json::obj([
+            ("expr", Json::str(&self.expr)),
+            ("passed", Json::Bool(self.passed)),
+            ("measured", Json::str(&self.measured)),
+            ("threshold", Json::str(&self.threshold)),
+            (
+                "failing_intervals_ms",
+                Json::arr(self.failing_intervals_ms.iter().map(|&[a, b]| {
+                    Json::Array(vec![Json::num(round1(a)), Json::num(round1(b))])
+                })),
+            ),
+        ])
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct VerifyReport {
+    pub passed: bool,
+    pub checks: Vec<VerifyCheck>,
+}
+
+impl VerifyReport {
+    pub fn to_json(&self) -> Json {
+        Json::obj([
+            ("passed", Json::Bool(self.passed)),
+            (
+                "checks",
+                Json::arr(self.checks.iter().map(VerifyCheck::to_json)),
+            ),
+        ])
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct AcousticReport {
     pub duration_sec: f64,
+    pub coverage_sec: f64,
+    pub window_from_ms: f64,
+    pub window_to_ms: f64,
     pub sample_rate: u32,
     pub frames: usize,
     pub peak_dbfs: f64,
@@ -28,6 +121,8 @@ pub struct AcousticReport {
     pub integrated_lufs: f64,
     pub dc_offset: f64,
     pub clipping_samples: usize,
+    pub hf_diff_max: f64,
+    pub hf_diff_p99: f64,
     pub silent: bool,
     pub spectral_centroid_hz: f64,
     pub spectral_rolloff_hz: f64,
@@ -36,6 +131,7 @@ pub struct AcousticReport {
     pub stereo_width: f64,
     pub bands_db: BandEnergy,
     pub onsets_ms: Vec<f64>,
+    pub events: Vec<AudioEvent>,
     pub verdict: String, // "pass" | "warn" | "fail"
     pub notes: Vec<String>,
 }
@@ -44,6 +140,9 @@ impl AcousticReport {
     pub fn to_json(&self) -> Json {
         Json::obj([
             ("duration_sec", Json::num(round3(self.duration_sec))),
+            ("coverage_sec", Json::num(round3(self.coverage_sec))),
+            ("window_from_ms", Json::num(round1(self.window_from_ms))),
+            ("window_to_ms", Json::num(round1(self.window_to_ms))),
             ("sample_rate", Json::num(self.sample_rate as f64)),
             ("frames", Json::num(self.frames as f64)),
             ("peak_dbfs", Json::num(round2(self.peak_dbfs))),
@@ -53,6 +152,8 @@ impl AcousticReport {
             ("integrated_lufs", Json::num(round2(self.integrated_lufs))),
             ("dc_offset", Json::num(round4(self.dc_offset))),
             ("clipping_samples", Json::num(self.clipping_samples as f64)),
+            ("hf_diff_max", Json::num(round4(self.hf_diff_max))),
+            ("hf_diff_p99", Json::num(round4(self.hf_diff_p99))),
             ("clipped", Json::Bool(self.clipping_samples > 0)),
             ("silent", Json::Bool(self.silent)),
             (
@@ -93,6 +194,10 @@ impl AcousticReport {
                 "onsets_ms",
                 Json::arr(self.onsets_ms.iter().map(|&t| Json::num(round1(t)))),
             ),
+            (
+                "events",
+                Json::arr(self.events.iter().map(AudioEvent::to_json)),
+            ),
             ("verdict", Json::str(&self.verdict)),
             (
                 "notes",
@@ -102,12 +207,81 @@ impl AcousticReport {
     }
 }
 
+/// Parse time literal into milliseconds (`"250ms"`, `"0.25s"`, or plain number treated as ms).
+pub fn parse_time_ms(raw: &str) -> Result<f64, String> {
+    let s = raw.trim().to_ascii_lowercase();
+    if let Some(v) = s.strip_suffix("ms") {
+        v.trim()
+            .parse::<f64>()
+            .map_err(|_| format!("Invalid time '{}'", raw))
+    } else if let Some(v) = s.strip_suffix('s') {
+        v.trim()
+            .parse::<f64>()
+            .map(|sec| sec * 1000.0)
+            .map_err(|_| format!("Invalid time '{}'", raw))
+    } else {
+        s.parse::<f64>()
+            .map_err(|_| format!("Invalid time '{}': use e.g. 250ms or 0.5s", raw))
+    }
+}
+
+/// Frame-exact time-range slice preserving absolute `(from_ms, to_ms)` bounds.
+pub fn slice_range(
+    buf: &AudioBuffer,
+    from_ms: Option<f64>,
+    to_ms: Option<f64>,
+) -> Result<(AudioBuffer, f64, f64), String> {
+    let total_ms = buf.duration_sec() * 1000.0;
+    let start_ms = from_ms.unwrap_or(0.0).max(0.0);
+    let end_ms = to_ms.unwrap_or(total_ms).min(total_ms);
+    if !start_ms.is_finite() || !end_ms.is_finite() || end_ms <= start_ms {
+        return Err(format!(
+            "Invalid time window [{:.1}ms .. {:.1}ms] for {:.1}ms audio",
+            start_ms, end_ms, total_ms
+        ));
+    }
+    let sr = buf.sample_rate as f64;
+    let s0 = ((start_ms * 0.001 * sr).floor() as usize).min(buf.len());
+    let s1 = ((end_ms * 0.001 * sr).ceil() as usize)
+        .max(s0 + 1)
+        .min(buf.len());
+    let actual_from = s0 as f64 / sr * 1000.0;
+    let actual_to = s1 as f64 / sr * 1000.0;
+    Ok((
+        AudioBuffer {
+            sample_rate: buf.sample_rate,
+            left: buf.left[s0..s1].to_vec(),
+            right: buf.right[s0..s1].to_vec(),
+        },
+        actual_from,
+        actual_to,
+    ))
+}
+
 pub fn analyze(buf: &AudioBuffer) -> AcousticReport {
+    analyze_with_offset(buf, 0.0)
+}
+
+/// Analyze a frame-exact time range `[from_ms, to_ms]` with absolute timestamps.
+pub fn analyze_window(
+    buf: &AudioBuffer,
+    from_ms: Option<f64>,
+    to_ms: Option<f64>,
+) -> Result<(AudioBuffer, AcousticReport), String> {
+    let (sliced, abs_from, _) = slice_range(buf, from_ms, to_ms)?;
+    let report = analyze_with_offset(&sliced, abs_from);
+    Ok((sliced, report))
+}
+
+fn analyze_with_offset(buf: &AudioBuffer, offset_ms: f64) -> AcousticReport {
     let n = buf.len();
     let sr = buf.sample_rate as f64;
     if n == 0 {
         return AcousticReport {
             duration_sec: 0.0,
+            coverage_sec: 0.0,
+            window_from_ms: offset_ms,
+            window_to_ms: offset_ms,
             sample_rate: buf.sample_rate,
             frames: 0,
             peak_dbfs: -120.0,
@@ -117,6 +291,8 @@ pub fn analyze(buf: &AudioBuffer) -> AcousticReport {
             integrated_lufs: -120.0,
             dc_offset: 0.0,
             clipping_samples: 0,
+            hf_diff_max: 0.0,
+            hf_diff_p99: 0.0,
             silent: true,
             spectral_centroid_hz: 0.0,
             spectral_rolloff_hz: 0.0,
@@ -132,6 +308,7 @@ pub fn analyze(buf: &AudioBuffer) -> AcousticReport {
                 air_6k_20k: -120.0,
             },
             onsets_ms: Vec::new(),
+            events: Vec::new(),
             verdict: "fail".to_string(),
             notes: vec!["Buffer is empty (0 frames)".to_string()],
         };
@@ -200,12 +377,18 @@ pub fn analyze(buf: &AudioBuffer) -> AcousticReport {
         0.0
     };
 
-    // Average power spectrum via overlapping 2048-pt FFT frames
+    // Average power spectrum via overlapping 2048-pt FFT frames spanning 100% of the buffer
+    // (evenly strided for long tracks so late harshness is never missed).
     let mono = buf.mono_mix();
     let fft_size = 2048usize;
     let bins = fft_size / 2 + 1;
     let window = hann_window(fft_size);
-    let hop = 1024usize;
+    let max_pos = mono.len().saturating_sub(fft_size);
+    let hop = if max_pos == 0 {
+        1024usize
+    } else {
+        (max_pos / 255).max(1024usize)
+    };
     let mut avg_power = vec![0.0f64; bins];
     let mut frames_counted = 0usize;
     let mut work = vec![Complex::default(); fft_size];
@@ -225,7 +408,7 @@ pub fn analyze(buf: &AudioBuffer) -> AcousticReport {
         if pos + fft_size >= mono.len() || frames_counted >= 256 {
             break;
         }
-        pos += hop;
+        pos = (pos + hop).min(max_pos);
     }
     if frames_counted > 0 {
         for p in &mut avg_power {
@@ -285,7 +468,26 @@ pub fn analyze(buf: &AudioBuffer) -> AcousticReport {
         air_6k_20k: band_db(6000.0, 20000.0),
     };
 
-    let onsets_ms = detect_onsets(&mono, buf.sample_rate);
+    let onsets_ms: Vec<f64> = detect_onsets(&mono, buf.sample_rate)
+        .into_iter()
+        .map(|t| t + offset_ms)
+        .collect();
+    let (hf_diff_max, hf_diff_p99, click_events) = detect_hf_diff_and_clicks(buf, offset_ms);
+    let clip_events = detect_clip_spans(buf, offset_ms);
+    let mut events = Vec::new();
+    events.extend(clip_events);
+    events.extend(click_events);
+    for &t in &onsets_ms {
+        events.push(AudioEvent {
+            t_start_ms: t,
+            t_end_ms: t,
+            kind: "onset".to_string(),
+            channel: "mix".to_string(),
+            severity: 1.0,
+            detail: "transient onset".to_string(),
+        });
+    }
+    events.sort_by(|a, b| a.t_start_ms.total_cmp(&b.t_start_ms));
 
     // Automated QA verdict + actionable agent hints
     let mut notes = Vec::new();
@@ -361,6 +563,9 @@ pub fn analyze(buf: &AudioBuffer) -> AcousticReport {
 
     AcousticReport {
         duration_sec: buf.duration_sec(),
+        coverage_sec: buf.duration_sec(),
+        window_from_ms: offset_ms,
+        window_to_ms: offset_ms + buf.duration_sec() * 1000.0,
         sample_rate: buf.sample_rate,
         frames: n,
         peak_dbfs,
@@ -370,6 +575,8 @@ pub fn analyze(buf: &AudioBuffer) -> AcousticReport {
         integrated_lufs,
         dc_offset,
         clipping_samples,
+        hf_diff_max,
+        hf_diff_p99,
         silent,
         spectral_centroid_hz,
         spectral_rolloff_hz,
@@ -378,9 +585,129 @@ pub fn analyze(buf: &AudioBuffer) -> AcousticReport {
         stereo_width,
         bands_db,
         onsets_ms,
+        events,
         verdict,
         notes,
     }
+}
+
+/// Detect per-channel clipping spans (>= 0.999) merged within 2 ms.
+fn detect_clip_spans(buf: &AudioBuffer, offset_ms: f64) -> Vec<AudioEvent> {
+    let sr = buf.sample_rate as f64;
+    let merge_gap = ((sr * 0.002) as usize).max(1);
+    let mut out = Vec::new();
+    for (ch_name, ch) in [("L", &buf.left), ("R", &buf.right)] {
+        let mut span_start: Option<usize> = None;
+        let mut span_last = 0usize;
+        let mut span_peak = 0.0f64;
+        for (i, &s) in ch.iter().enumerate() {
+            let a = (s as f64).abs();
+            if a >= 0.999 {
+                if span_start.is_none() {
+                    span_start = Some(i);
+                    span_peak = a;
+                } else if i > span_last + merge_gap {
+                    let s0 = span_start.unwrap();
+                    out.push(AudioEvent {
+                        t_start_ms: offset_ms + s0 as f64 / sr * 1000.0,
+                        t_end_ms: offset_ms + span_last as f64 / sr * 1000.0,
+                        kind: "clip_span".to_string(),
+                        channel: ch_name.to_string(),
+                        severity: linear_to_db(span_peak),
+                        detail: format!("{} clipped ({} samples)", ch_name, span_last - s0 + 1),
+                    });
+                    span_start = Some(i);
+                    span_peak = a;
+                } else {
+                    span_peak = span_peak.max(a);
+                }
+                span_last = i;
+            }
+        }
+        if let Some(s0) = span_start {
+            out.push(AudioEvent {
+                t_start_ms: offset_ms + s0 as f64 / sr * 1000.0,
+                t_end_ms: offset_ms + span_last as f64 / sr * 1000.0,
+                kind: "clip_span".to_string(),
+                channel: ch_name.to_string(),
+                severity: linear_to_db(span_peak),
+                detail: format!("{} clipped ({} samples)", ch_name, span_last - s0 + 1),
+            });
+        }
+    }
+    out.truncate(32);
+    out
+}
+
+/// Compute high-frequency discontinuity metric (`hf_diff`: 2nd-difference magnitude)
+/// and isolate sharp sample-level click/static discontinuities (>6x local floor).
+fn detect_hf_diff_and_clicks(buf: &AudioBuffer, offset_ms: f64) -> (f64, f64, Vec<AudioEvent>) {
+    let n = buf.len();
+    if n < 3 {
+        return (0.0, 0.0, Vec::new());
+    }
+    let sr = buf.sample_rate as f64;
+    let mut max_d2 = 0.0f64;
+    let mut diffs = Vec::with_capacity(n.saturating_sub(2));
+    for i in 1..n - 1 {
+        let dl = (buf.left[i + 1] as f64 - 2.0 * buf.left[i] as f64 + buf.left[i - 1] as f64).abs() * 0.25;
+        let dr = (buf.right[i + 1] as f64 - 2.0 * buf.right[i] as f64 + buf.right[i - 1] as f64).abs() * 0.25;
+        let d = dl.max(dr);
+        if d > max_d2 {
+            max_d2 = d;
+        }
+        diffs.push(d);
+    }
+
+    // 99th percentile on strided sample (<= 8192 points for speed)
+    let stride = (diffs.len() / 8192).max(1);
+    let mut sample: Vec<f64> = diffs.iter().step_by(stride).copied().collect();
+    sample.sort_by(|a, b| a.total_cmp(b));
+    let p99_idx = ((sample.len() as f64 * 0.99) as usize).min(sample.len().saturating_sub(1));
+    let hf_diff_p99 = sample.get(p99_idx).copied().unwrap_or(0.0);
+
+    // Click detection: sharp discontinuity (>0.18) standing out >5x above surrounding 4ms rms floor.
+    let mut clicks = Vec::new();
+    let debounce = ((sr * 0.008) as usize).max(16);
+    let ctx_win = ((sr * 0.002) as usize).max(8);
+    let mut last_click: Option<usize> = None;
+    for (idx, &d) in diffs.iter().enumerate() {
+        if d < 0.18 {
+            continue;
+        }
+        if last_click.map(|p| idx < p + debounce).unwrap_or(false) {
+            continue;
+        }
+        let lo = idx.saturating_sub(ctx_win);
+        let hi = (idx + ctx_win).min(diffs.len());
+        let mut sum = 0.0;
+        let mut cnt = 0usize;
+        for (k, &v) in diffs[lo..hi].iter().enumerate() {
+            let abs_k = lo + k;
+            if abs_k.abs_diff(idx) > 2 {
+                sum += v;
+                cnt += 1;
+            }
+        }
+        let local_mean = if cnt > 0 { sum / cnt as f64 } else { 0.0 };
+        if d > (local_mean * 5.0).max(0.18) {
+            let sample_idx = idx + 1;
+            let t_ms = offset_ms + sample_idx as f64 / sr * 1000.0;
+            clicks.push(AudioEvent {
+                t_start_ms: t_ms,
+                t_end_ms: t_ms,
+                kind: "click".to_string(),
+                channel: "LR".to_string(),
+                severity: d,
+                detail: format!("HF click/discontinuity (hf_diff={:.3})", d),
+            });
+            last_click = Some(idx);
+            if clicks.len() >= 24 {
+                break;
+            }
+        }
+    }
+    (max_d2, hf_diff_p99, clicks)
 }
 
 fn stereo_rms(buf: &AudioBuffer, start: usize, end: usize) -> f64 {
@@ -484,11 +811,13 @@ pub struct CompareReport {
     pub perceptual_match_pct: f64,
     pub spectral_similarity_pct: f64,
     pub envelope_similarity_pct: f64,
+    pub lag_ms: f64,
     pub delta_lufs: f64,
     pub delta_peak_dbfs: f64,
     pub delta_centroid_hz: f64,
     pub delta_duration_sec: f64,
     pub delta_stereo_width: f64,
+    pub worst_cells: Vec<CompareCell>,
     pub reference: AcousticReport,
     pub candidate: AcousticReport,
     pub hints: Vec<String>,
@@ -513,6 +842,7 @@ impl CompareReport {
                 "envelope_similarity_pct",
                 Json::num(round1(self.envelope_similarity_pct)),
             ),
+            ("lag_ms", Json::num(round1(self.lag_ms))),
             ("delta_lufs", Json::num(round2(self.delta_lufs))),
             ("delta_peak_dbfs", Json::num(round2(self.delta_peak_dbfs))),
             ("delta_centroid_hz", Json::num(round1(self.delta_centroid_hz))),
@@ -523,6 +853,10 @@ impl CompareReport {
             (
                 "delta_stereo_width",
                 Json::num(round3(self.delta_stereo_width)),
+            ),
+            (
+                "worst_cells",
+                Json::arr(self.worst_cells.iter().map(CompareCell::to_json)),
             ),
             (
                 "hints",
@@ -700,8 +1034,29 @@ fn cosine_sim(a: &[f64], b: &[f64]) -> f64 {
 
 /// Compare a candidate audio buffer against a reference buffer (2D STFT + envelope + tonality similarity).
 pub fn compare(reference: &AudioBuffer, candidate: &AudioBuffer) -> CompareReport {
-    let ref_rep = analyze(reference);
-    let cand_rep = analyze(candidate);
+    compare_with_offset(reference, candidate, 0.0)
+}
+
+/// Compare two audio buffers over a shared absolute time range `[from_ms, to_ms]`.
+pub fn compare_window(
+    reference: &AudioBuffer,
+    candidate: &AudioBuffer,
+    from_ms: Option<f64>,
+    to_ms: Option<f64>,
+) -> Result<(AudioBuffer, AudioBuffer, CompareReport), String> {
+    let (ref_slice, abs_from, _) = slice_range(reference, from_ms, to_ms)?;
+    let (cand_slice, _, _) = slice_range(candidate, from_ms, to_ms)?;
+    let rep = compare_with_offset(&ref_slice, &cand_slice, abs_from);
+    Ok((ref_slice, cand_slice, rep))
+}
+
+fn compare_with_offset(
+    reference: &AudioBuffer,
+    candidate: &AudioBuffer,
+    offset_ms: f64,
+) -> CompareReport {
+    let ref_rep = analyze_with_offset(reference, offset_ms);
+    let cand_rep = analyze_with_offset(candidate, offset_ms);
 
     let (ref_grid, ref_highs) = spectral_fingerprint(reference);
     let (cand_grid, cand_highs) = spectral_fingerprint(candidate);
@@ -785,19 +1140,368 @@ pub fn compare(reference: &AudioBuffer, candidate: &AudioBuffer) -> CompareRepor
     }
 
     let (perceptual_match_pct, _) = crate::decompile::perceptual_similarity(reference, candidate);
+    let lag_ms = estimate_lag_ms(reference, candidate);
+    let worst_cells = compute_worst_cells(reference, candidate, offset_ms, 8);
+    if lag_ms.abs() >= 6.0 {
+        hints.push(format!(
+            "Timing offset detected: candidate is {:+.1} ms {} reference.",
+            lag_ms,
+            if lag_ms > 0.0 { "behind" } else { "ahead of" }
+        ));
+    }
 
     CompareReport {
         overall_match_pct: overall,
         perceptual_match_pct,
         spectral_similarity_pct: spec_sim,
         envelope_similarity_pct: env_sim,
+        lag_ms,
         delta_lufs,
         delta_peak_dbfs: delta_peak,
         delta_centroid_hz: delta_centroid,
         delta_duration_sec: delta_dur,
         delta_stereo_width: delta_width,
+        worst_cells,
         reference: ref_rep,
         candidate: cand_rep,
         hints,
     }
+}
+
+/// Estimate timing lag in ms via 1ms stereo-RMS envelope cross-correlation (-120ms..+120ms).
+/// Positive lag means candidate occurs AFTER reference.
+fn estimate_lag_ms(reference: &AudioBuffer, candidate: &AudioBuffer) -> f64 {
+    let env_1ms = |buf: &AudioBuffer| -> Vec<f64> {
+        let step = ((buf.sample_rate as f64 * 0.001).round() as usize).max(1);
+        let frames = buf.len() / step;
+        (0..frames.min(4000))
+            .map(|k| stereo_rms(buf, k * step, ((k + 1) * step).min(buf.len())))
+            .collect()
+    };
+    let a = env_1ms(reference);
+    let b = env_1ms(candidate);
+    if a.len() < 8 || b.len() < 8 {
+        return 0.0;
+    }
+    let max_lag = 120isize.min((a.len().min(b.len()) / 2) as isize);
+    let mut best_lag = 0isize;
+    let mut best_corr = -1.0f64;
+    for lag in -max_lag..=max_lag {
+        let mut dot = 0.0;
+        let mut na = 0.0;
+        let mut nb = 0.0;
+        for i in 0..a.len() {
+            let j = i as isize + lag;
+            if j >= 0 && (j as usize) < b.len() {
+                let va = a[i];
+                let vb = b[j as usize];
+                dot += va * vb;
+                na += va * va;
+                nb += vb * vb;
+            }
+        }
+        let denom = (na * nb).sqrt();
+        if denom > 1e-12 {
+            let c = dot / denom;
+            if c > best_corr + 1e-6 || ((c - best_corr).abs() <= 1e-6 && lag.abs() < best_lag.abs()) {
+                best_corr = c;
+                best_lag = lag;
+            }
+        }
+    }
+    best_lag as f64
+}
+
+/// Calibrated stereo time-frequency comparison on a shared absolute timeline.
+/// Returns up to `max_cells` largest signed dB deltas (`candidate - reference`).
+fn compute_worst_cells(
+    reference: &AudioBuffer,
+    candidate: &AudioBuffer,
+    offset_ms: f64,
+    max_cells: usize,
+) -> Vec<CompareCell> {
+    let shared_dur = reference.duration_sec().max(candidate.duration_sec());
+    if shared_dur <= 1e-4 {
+        return Vec::new();
+    }
+    const BANDS: [(f64, f64); 6] = [
+        (20.0, 80.0),
+        (80.0, 250.0),
+        (250.0, 750.0),
+        (750.0, 2000.0),
+        (2000.0, 6000.0),
+        (6000.0, 16000.0),
+    ];
+    let n_slices = ((shared_dur / 0.04).ceil() as usize).clamp(4, 16);
+    let slice_sec = shared_dur / n_slices as f64;
+
+    let slice_band_db = |buf: &AudioBuffer, t0: f64, t1: f64| -> [f64; 6] {
+        if buf.is_empty() {
+            return [-90.0; 6];
+        }
+        let sr = buf.sample_rate as f64;
+        let center = ((0.5 * (t0 + t1) * sr) as usize).min(buf.len().saturating_sub(1));
+        let fft_size = ((t1 - t0) * sr).clamp(256.0, 2048.0).ceil() as usize;
+        let fft_size = fft_size.next_power_of_two().clamp(256, 2048);
+        let window = hann_window(fft_size);
+        let mut work = vec![Complex::default(); fft_size];
+        let half = fft_size / 2;
+        for (i, (slot, &w)) in work.iter_mut().zip(&window).enumerate() {
+            let idx = (center + i).checked_sub(half);
+            *slot = match idx {
+                Some(k) if k < buf.len() => {
+                    Complex::new(buf.left[k] as f64 * w, buf.right[k] as f64 * w)
+                }
+                _ => Complex::default(),
+            };
+        }
+        fft_in_place(&mut work);
+        let hz_per_bin = sr / fft_size as f64;
+        let norm = (fft_size as f64 * 0.25).powi(2);
+        let mut band_pwr = [0.0f64; 6];
+        let mut band_cnt = [0usize; 6];
+        for bin in 1..=half {
+            let hz = bin as f64 * hz_per_bin;
+            let a = work[bin];
+            let b = work[fft_size - bin];
+            // Combined stereo power (L^2 + R^2) / 2
+            let pwr = 0.5 * (a.re * a.re + a.im * a.im + b.re * b.re + b.im * b.im) / norm;
+            for (bi, &(lo, hi)) in BANDS.iter().enumerate() {
+                if hz >= lo && hz < hi {
+                    band_pwr[bi] += pwr;
+                    band_cnt[bi] += 1;
+                    break;
+                }
+            }
+        }
+        let mut out = [-90.0; 6];
+        for bi in 0..6 {
+            if band_cnt[bi] > 0 {
+                let mean_p = band_pwr[bi] / band_cnt[bi] as f64;
+                out[bi] = if mean_p > 1e-9 {
+                    (10.0 * mean_p.log10()).clamp(-90.0, 6.0)
+                } else {
+                    -90.0
+                };
+            }
+        }
+        out
+    };
+
+    let mut cells = Vec::new();
+    for s in 0..n_slices {
+        let t0 = s as f64 * slice_sec;
+        let t1 = (s + 1) as f64 * slice_sec;
+        let r_db = slice_band_db(reference, t0, t1);
+        let c_db = slice_band_db(candidate, t0, t1);
+        for (bi, &(lo, hi)) in BANDS.iter().enumerate() {
+            // Skip cells that are near-silent in both clips
+            if r_db[bi] < -72.0 && c_db[bi] < -72.0 {
+                continue;
+            }
+            let delta = c_db[bi] - r_db[bi];
+            if delta.abs() < 3.0 {
+                continue;
+            }
+            let likely_cause = if s == 0 && t1 <= 0.08 {
+                if delta > 0.0 {
+                    "early transient too hot -> soften env(attack) or lower transient()".to_string()
+                } else {
+                    "missing early transient -> tighten env(attack) or add click/transient()".to_string()
+                }
+            } else if hi <= 250.0 {
+                if delta > 0.0 {
+                    "excess low/sub energy -> raise hpf() or cut eq(low)".to_string()
+                } else {
+                    "weak low/sub energy -> boost eq(low) or add sub/kick layer".to_string()
+                }
+            } else if lo >= 2000.0 {
+                if delta > 0.0 {
+                    "excess high/air brightness -> lower lpf() cutoff or cut eq(high)".to_string()
+                } else {
+                    "dull high-end -> raise lpf() cutoff, boost eq(high), or add drive()".to_string()
+                }
+            } else if s >= (n_slices * 2) / 3 {
+                if delta > 0.0 {
+                    "tail too loud/long -> shorten env(decay) or lower reverb() mix".to_string()
+                } else {
+                    "tail dies too early -> lengthen env(decay) or add reverb()".to_string()
+                }
+            } else if delta > 0.0 {
+                "mid-band resonance too strong -> cut eq(mid) or narrow bpf()/q".to_string()
+            } else {
+                "missing mid-band body -> boost eq(mid) or add oscillator/modes() harmonic".to_string()
+            };
+            cells.push(CompareCell {
+                t_start_ms: offset_ms + t0 * 1000.0,
+                t_end_ms: offset_ms + t1 * 1000.0,
+                band_lo_hz: lo,
+                band_hi_hz: hi,
+                delta_db: delta,
+                likely_cause,
+            });
+        }
+    }
+    cells.sort_by(|a, b| b.delta_db.abs().total_cmp(&a.delta_db.abs()));
+    cells.truncate(max_cells);
+    cells
+}
+
+/// Evaluate comma-separated deterministic audio assertions against an `AcousticReport`.
+/// Examples: `"clip=0,no_clicks,lufs=-16..-12,peak<-1.0,hf_diff<0.35,not_silent,pass"`.
+pub fn verify_report(report: &AcousticReport, rules: &str) -> Result<VerifyReport, String> {
+    let mut checks = Vec::new();
+    for raw in rules.split([',', ';']).map(str::trim).filter(|s| !s.is_empty()) {
+        let low = raw.to_ascii_lowercase();
+        let check = match low.as_str() {
+            "pass" | "qa_pass" => VerifyCheck {
+                expr: raw.to_string(),
+                passed: report.verdict == "pass",
+                measured: report.verdict.clone(),
+                threshold: "pass".to_string(),
+                failing_intervals_ms: Vec::new(),
+            },
+            "not_silent" | "audible" => VerifyCheck {
+                expr: raw.to_string(),
+                passed: !report.silent,
+                measured: format!("{:.1} dBFS", report.peak_dbfs),
+                threshold: "peak >= -80 dBFS".to_string(),
+                failing_intervals_ms: if report.silent {
+                    vec![[report.window_from_ms, report.window_to_ms]]
+                } else {
+                    Vec::new()
+                },
+            },
+            "no_clip" | "no_clips" | "clip=0" | "clips=0" => {
+                let intervals: Vec<[f64; 2]> = report
+                    .events
+                    .iter()
+                    .filter(|e| e.kind == "clip_span")
+                    .map(|e| [e.t_start_ms, e.t_end_ms])
+                    .collect();
+                VerifyCheck {
+                    expr: raw.to_string(),
+                    passed: report.clipping_samples == 0,
+                    measured: format!("{} samples", report.clipping_samples),
+                    threshold: "0 samples".to_string(),
+                    failing_intervals_ms: intervals,
+                }
+            }
+            "no_clicks" | "clicks=0" | "click=0" => {
+                let intervals: Vec<[f64; 2]> = report
+                    .events
+                    .iter()
+                    .filter(|e| e.kind == "click")
+                    .map(|e| [e.t_start_ms, e.t_end_ms])
+                    .collect();
+                VerifyCheck {
+                    expr: raw.to_string(),
+                    passed: intervals.is_empty(),
+                    measured: format!("{} clicks (hf_diff_max={:.3})", intervals.len(), report.hf_diff_max),
+                    threshold: "0 clicks".to_string(),
+                    failing_intervals_ms: intervals,
+                }
+            }
+            _ => eval_metric_assertion(raw, &low, report)?,
+        };
+        checks.push(check);
+    }
+    if checks.is_empty() {
+        return Err("Empty --verify expression".to_string());
+    }
+    let passed = checks.iter().all(|c| c.passed);
+    Ok(VerifyReport { passed, checks })
+}
+
+fn eval_metric_assertion(raw: &str, low: &str, report: &AcousticReport) -> Result<VerifyCheck, String> {
+    let (metric, op, rhs) = if let Some(idx) = low.find("<=") {
+        (&low[..idx], "<=", &low[idx + 2..])
+    } else if let Some(idx) = low.find(">=") {
+        (&low[..idx], ">=", &low[idx + 2..])
+    } else if let Some(idx) = low.find('<') {
+        (&low[..idx], "<", &low[idx + 1..])
+    } else if let Some(idx) = low.find('>') {
+        (&low[..idx], ">", &low[idx + 1..])
+    } else if let Some(idx) = low.find('=') {
+        (&low[..idx], "=", &low[idx + 1..])
+    } else {
+        return Err(format!(
+            "Unknown verify assertion '{}': expected e.g. clip=0, no_clicks, lufs=-16..-12, peak<-1.0, hf_diff<0.35",
+            raw
+        ));
+    };
+    let metric = metric.trim();
+    let rhs = rhs.trim();
+    let click_count = report.events.iter().filter(|e| e.kind == "click").count() as f64;
+    let (val, unit, intervals): (f64, &str, Vec<[f64; 2]>) = match metric {
+        "lufs" | "integrated_lufs" => (report.integrated_lufs, "LUFS", Vec::new()),
+        "peak" | "peak_dbfs" => (report.peak_dbfs, "dBFS", Vec::new()),
+        "true_peak" | "true_peak_dbfs" => (report.true_peak_dbfs, "dBTP", Vec::new()),
+        "rms" | "rms_dbfs" => (report.rms_dbfs, "dBFS", Vec::new()),
+        "clip" | "clips" | "clipping_samples" => (
+            report.clipping_samples as f64,
+            "samples",
+            report
+                .events
+                .iter()
+                .filter(|e| e.kind == "clip_span")
+                .map(|e| [e.t_start_ms, e.t_end_ms])
+                .collect(),
+        ),
+        "click" | "clicks" => (
+            click_count,
+            "clicks",
+            report
+                .events
+                .iter()
+                .filter(|e| e.kind == "click")
+                .map(|e| [e.t_start_ms, e.t_end_ms])
+                .collect(),
+        ),
+        "hf_diff" | "hf_diff_max" => (report.hf_diff_max, "", Vec::new()),
+        "hf_diff_p99" => (report.hf_diff_p99, "", Vec::new()),
+        "duration" | "dur" => (report.duration_sec, "s", Vec::new()),
+        "centroid" | "spectral_centroid_hz" => (report.spectral_centroid_hz, "Hz", Vec::new()),
+        "corr" | "stereo_correlation" => (report.stereo_correlation, "", Vec::new()),
+        other => return Err(format!("Unknown verify metric '{}'", other)),
+    };
+
+    let parse_f = |s: &str| -> Result<f64, String> {
+        s.trim()
+            .trim_end_matches("lufs")
+            .trim_end_matches("dbfs")
+            .trim_end_matches("dbtp")
+            .trim_end_matches("db")
+            .trim_end_matches("hz")
+            .trim_end_matches('s')
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| format!("Invalid numeric threshold '{}' in '{}'", s, raw))
+    };
+
+    let (passed, threshold) = if op == "=" && rhs.contains("..") {
+        let mut parts = rhs.splitn(2, "..");
+        let lo = parse_f(parts.next().unwrap_or(""))?;
+        let hi = parse_f(parts.next().unwrap_or(""))?;
+        (val >= lo && val <= hi, format!("{lo}..{hi} {unit}").trim().to_string())
+    } else {
+        let target = parse_f(rhs)?;
+        let ok = match op {
+            "<" => val < target,
+            "<=" => val <= target,
+            ">" => val > target,
+            ">=" => val >= target,
+            "=" => (val - target).abs() <= 1e-6,
+            _ => false,
+        };
+        (ok, format!("{op} {target} {unit}").trim().to_string())
+    };
+
+    Ok(VerifyCheck {
+        expr: raw.to_string(),
+        passed,
+        measured: format!("{:.3} {unit}", val).trim().to_string(),
+        threshold,
+        failing_intervals_ms: if passed { Vec::new() } else { intervals },
+    })
 }

@@ -129,13 +129,14 @@ pub fn render_proof_png(buf: &AudioBuffer, report: &AcousticReport, title: &str)
 
     // Metrics strip
     let metrics = format!(
-        "DUR {:.2}S   SR {}HZ   PEAK {:.1}DB   LUFS {:.1}   CENTROID {:.0}HZ   CLIP {}   CORR {:+.2}",
+        "DUR {:.2}S   SR {}HZ   PEAK {:.1}DB   LUFS {:.1}   CENTROID {:.0}HZ   CLIP {}   HF_DIFF {:.3}   CORR {:+.2}",
         report.duration_sec,
         report.sample_rate,
         report.peak_dbfs,
         report.integrated_lufs,
         report.spectral_centroid_hz,
         report.clipping_samples,
+        report.hf_diff_max,
         report.stereo_correlation
     );
     c.draw_text(38, 41, &metrics, [175, 190, 212], 1);
@@ -202,12 +203,27 @@ pub fn render_proof_png(buf: &AudioBuffer, report: &AcousticReport, title: &str)
             }
         }
 
-        // Onset markers
-        for &ms in &report.onsets_ms {
-            let frac = (ms * 0.001) / report.duration_sec.max(1e-6);
-            if (0.0..=1.0).contains(&frac) {
-                let ox = plot_x + (frac * (plot_w - 1) as f64) as usize;
-                c.vline(ox, wf_y + 1, wf_y + 12, [255, 200, 72], 0.95);
+        // Event overlays (onsets: amber, clicks: orange-red, clip_spans: bright red)
+        let span_ms = (report.window_to_ms - report.window_from_ms).max(1e-3);
+        for ev in &report.events {
+            let f0 = ((ev.t_start_ms - report.window_from_ms) / span_ms).clamp(0.0, 1.0);
+            let f1 = ((ev.t_end_ms - report.window_from_ms) / span_ms).clamp(0.0, 1.0);
+            let x0 = plot_x + (f0 * (plot_w - 1) as f64) as usize;
+            let x1 = plot_x + (f1 * (plot_w - 1) as f64) as usize;
+            match ev.kind.as_str() {
+                "clip_span" => {
+                    let w = (x1.saturating_sub(x0) + 1).max(3);
+                    c.fill_rect(x0, wf_y + 1, w.min(plot_x + plot_w - x0), 10, [255, 64, 88]);
+                    c.vline(x0, wf_y + 1, wf_y + wf_h - 1, [255, 64, 88], 0.55);
+                }
+                "click" => {
+                    c.fill_rect(x0.saturating_sub(1), wf_y + 1, 3, 10, [255, 132, 48]);
+                    c.vline(x0, wf_y + 1, wf_y + wf_h - 1, [255, 132, 48], 0.45);
+                }
+                "onset" => {
+                    c.vline(x0, wf_y + 1, wf_y + 12, [255, 200, 72], 0.95);
+                }
+                _ => {}
             }
         }
     }
@@ -216,16 +232,16 @@ pub fn render_proof_png(buf: &AudioBuffer, report: &AcousticReport, title: &str)
     let sp_y = 278usize;
     let sp_h = 256usize;
     c.fill_rect(plot_x, sp_y, plot_w, sp_h, [10, 10, 18]);
+    let fft_size = adaptive_fft_size(buf);
     c.draw_text(
         plot_x + 8,
         sp_y - 13,
-        "LOG-FREQUENCY SPECTROGRAM (40HZ - 20KHZ, INFERNO DB SCALE)",
+        &format!("LOG-FREQUENCY SPECTROGRAM (40HZ - 20KHZ, FFT {}, INFERNO DB)", fft_size),
         [130, 146, 170],
         1,
     );
 
     let mono = buf.mono_mix();
-    let fft_size = 1024usize;
     let frames = stft_db(&mono, fft_size, plot_w);
     let nyquist = (buf.sample_rate as f64 * 0.5).max(1000.0);
     let f_min = 40.0f64;
@@ -285,15 +301,32 @@ pub fn render_proof_png(buf: &AudioBuffer, report: &AcousticReport, title: &str)
     c.draw_text(cb_x + 18, sp_y + sp_h / 2 - 3, "-48", [140, 154, 178], 1);
     c.draw_text(cb_x + 18, sp_y + sp_h - 7, "-88", [140, 154, 178], 1);
 
-    // Time ticks along bottom
+    // Time ticks along bottom (exact absolute timestamps when zoomed)
     let ticks = 6usize;
+    let from_sec = report.window_from_ms * 0.001;
+    let span_sec = ((report.window_to_ms - report.window_from_ms) * 0.001).max(report.duration_sec);
     for k in 0..=ticks {
         let frac = k as f64 / ticks as f64;
         let tx = plot_x + (frac * (plot_w - 1) as f64) as usize;
         c.vline(tx, sp_y + sp_h, sp_y + sp_h + 5, [110, 126, 150], 1.0);
-        let t_sec = frac * report.duration_sec;
-        let lbl = format!("{:.2}S", t_sec);
+        let t_sec = from_sec + frac * span_sec;
+        let lbl = if span_sec < 0.5 {
+            format!("{:.0}MS", t_sec * 1000.0)
+        } else {
+            format!("{:.2}S", t_sec)
+        };
         c.draw_text(tx.saturating_sub(14), sp_y + sp_h + 9, &lbl, [135, 150, 175], 1);
+    }
+
+    // Event markers along top edge of spectrogram
+    let span_ms = (report.window_to_ms - report.window_from_ms).max(1e-3);
+    for ev in &report.events {
+        if ev.kind == "clip_span" || ev.kind == "click" {
+            let f0 = ((ev.t_start_ms - report.window_from_ms) / span_ms).clamp(0.0, 1.0);
+            let x0 = plot_x + (f0 * (plot_w - 1) as f64) as usize;
+            let col = if ev.kind == "clip_span" { [255, 64, 88] } else { [255, 132, 48] };
+            c.fill_rect(x0.saturating_sub(1), sp_y + 1, 3, 8, col);
+        }
     }
 
     // Bottom QA note bar
@@ -305,7 +338,7 @@ pub fn render_proof_png(buf: &AudioBuffer, report: &AcousticReport, title: &str)
     encode_rgb_png(WIDTH as u32, HEIGHT as u32, &c.pixels)
 }
 
-/// Render a split-screen 1120x680 Reference vs Reconstructed Acoustic Match Visual Proof PNG.
+/// Render a split-screen 1120x790 Reference vs Reconstructed Acoustic Match + Signed Residual PNG.
 pub fn render_compare_png(
     reference: &AudioBuffer,
     candidate: &AudioBuffer,
@@ -313,7 +346,7 @@ pub fn render_compare_png(
     title: &str,
     extra_badge: Option<&str>,
 ) -> Vec<u8> {
-    let h = 680usize;
+    let h = 790usize;
     let mut c = Canvas::new(WIDTH, h, [11, 13, 19]);
 
     // Header
@@ -341,12 +374,13 @@ pub fn render_compare_png(
 
     // Metrics strip
     let mut strip = format!(
-        "SPECTRAL {:.1}%   ENVELOPE {:.1}%   DLUFS {:+.1}   DCENTROID {:+.0}HZ   DDUR {:+.2}S",
+        "PERC {:.1}%   SPEC {:.1}%   ENV {:.1}%   LAG {:+.1}MS   DLUFS {:+.1}   DCENTROID {:+.0}HZ",
+        cmp.perceptual_match_pct,
         cmp.spectral_similarity_pct,
         cmp.envelope_similarity_pct,
+        cmp.lag_ms,
         cmp.delta_lufs,
         cmp.delta_centroid_hz,
-        cmp.delta_duration_sec
     );
     if let Some(badge) = extra_badge {
         strip.push_str("   ");
@@ -375,11 +409,14 @@ pub fn render_compare_png(
         candidate,
         &cmp.candidate,
         plot_x,
-        396,
+        390,
         plot_w,
-        "SONA RECONSTRUCTION (PROCEDURAL .SONA)",
+        "SONA RECONSTRUCTION / CANDIDATE",
         [168, 108, 255],
     );
+
+    // Signed spectral difference residual heatmap (CANDIDATE - REFERENCE)
+    draw_residual_lane(&mut c, reference, candidate, plot_x, 656, plot_w, 96);
 
     if let Some(hint) = cmp.hints.first() {
         let short: String = hint.chars().take(125).collect();
@@ -387,6 +424,91 @@ pub fn render_compare_png(
     }
 
     encode_rgb_png(WIDTH as u32, h as u32, &c.pixels)
+}
+
+fn adaptive_fft_size(buf: &AudioBuffer) -> usize {
+    let dur_ms = buf.duration_sec() * 1000.0;
+    if dur_ms < 80.0 {
+        256
+    } else if dur_ms < 250.0 {
+        512
+    } else {
+        1024
+    }
+}
+
+fn draw_residual_lane(
+    c: &mut Canvas,
+    reference: &AudioBuffer,
+    candidate: &AudioBuffer,
+    plot_x: usize,
+    top_y: usize,
+    plot_w: usize,
+    res_h: usize,
+) {
+    c.draw_text(
+        plot_x,
+        top_y - 12,
+        "SIGNED SPECTRAL RESIDUAL (CYAN = CANDIDATE LOUDER / RED = CANDIDATE QUIETER, +-18DB)",
+        [195, 208, 230],
+        1,
+    );
+    c.fill_rect(plot_x, top_y, plot_w, res_h, [12, 14, 22]);
+    let fft_size = adaptive_fft_size(reference).min(adaptive_fft_size(candidate));
+    let ref_frames = stft_db(&reference.mono_mix(), fft_size, plot_w);
+    let cand_frames = stft_db(&candidate.mono_mix(), fft_size, plot_w);
+    let nyquist = (reference.sample_rate as f64 * 0.5).max(1000.0);
+    let f_min = 40.0f64;
+    let f_max = nyquist.min(20_000.0);
+    let log_min = f_min.ln();
+    let log_max = f_max.ln();
+    let bins = fft_size / 2 + 1;
+
+    for col in 0..plot_w {
+        let rcol = &ref_frames[col];
+        let ccol = &cand_frames[col];
+        for row in 0..res_h {
+            let norm_y = 1.0 - (row as f64 / (res_h - 1).max(1) as f64);
+            let freq = (log_min + norm_y * (log_max - log_min)).exp();
+            let bin_f = (freq / nyquist) * (bins - 1) as f64;
+            let b0 = (bin_f.floor() as usize).min(bins - 1);
+            let b1 = (b0 + 1).min(bins - 1);
+            let t = (bin_f - b0 as f64) as f32;
+            let rdb = rcol[b0] * (1.0 - t) + rcol[b1] * t;
+            let cdb = ccol[b0] * (1.0 - t) + ccol[b1] * t;
+            let color = if rdb < -78.0 && cdb < -78.0 {
+                [14, 16, 24]
+            } else {
+                let d = ((cdb - rdb) / 18.0).clamp(-1.0, 1.0);
+                if d >= 0.0 {
+                    // Candidate louder -> dark slate to bright cyan
+                    [
+                        (14.0 + 42.0 * d) as u8,
+                        (18.0 + 218.0 * d) as u8,
+                        (28.0 + 208.0 * d) as u8,
+                    ]
+                } else {
+                    let a = -d;
+                    // Candidate quieter -> dark slate to bright coral-red
+                    [
+                        (16.0 + 239.0 * a) as u8,
+                        (16.0 + 62.0 * a) as u8,
+                        (26.0 + 74.0 * a) as u8,
+                    ]
+                }
+            };
+            c.set(plot_x + col, top_y + row, color);
+        }
+    }
+    for &(hz, lbl) in &[(150.0, "150"), (1000.0, "1KHZ"), (6000.0, "6KHZ")] {
+        if hz >= f_min && hz <= f_max {
+            let norm = (hz.ln() - log_min) / (log_max - log_min);
+            let py = top_y + ((1.0 - norm) * (res_h - 1) as f64) as usize;
+            c.hline(plot_x + 1, plot_x + plot_w - 1, py, [255, 255, 255], 0.14);
+            c.draw_text(plot_x - 42, py.saturating_sub(3), lbl, [130, 146, 170], 1);
+        }
+    }
+    c.stroke_rect(plot_x, top_y, plot_w, res_h, [48, 58, 80]);
 }
 
 fn draw_lane(
@@ -436,7 +558,7 @@ fn draw_lane(
     // Log-frequency spectrogram mini-lane
     c.fill_rect(plot_x, sp_y, plot_w, sp_h, [10, 10, 18]);
     let mono = buf.mono_mix();
-    let fft_size = 1024usize;
+    let fft_size = adaptive_fft_size(buf);
     let frames = stft_db(&mono, fft_size, plot_w);
     let nyquist = (buf.sample_rate as f64 * 0.5).max(1000.0);
     let f_min = 40.0f64;

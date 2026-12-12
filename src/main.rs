@@ -75,6 +75,7 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
     let mut sample_rate: Option<u32> = None;
     let mut seed: Option<u64> = None;
     let mut vars: Vec<(String, String)> = Vec::new();
+    let mut verify_rules: Option<String> = None;
     let mut json_out = false;
     let mut float32 = false;
 
@@ -114,6 +115,10 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
                     .split_once('=')
                     .ok_or_else(|| format!("Invalid --var '{}': expected name=value", kv))?;
                 vars.push((k.trim().to_string(), v.trim().to_string()));
+            }
+            "--verify" => {
+                i += 1;
+                verify_rules = Some(args.get(i).ok_or("Missing argument for --verify")?.clone());
             }
             "--json" => json_out = true,
             "--f32" => float32 = true,
@@ -195,8 +200,13 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
             .map_err(|e| format!("Failed to write '{}': {}", png_path, e))?;
     }
 
+    let verify_rep = match verify_rules {
+        Some(ref rules) => Some(analysis::verify_report(&report, rules)?),
+        None => None,
+    };
+
     if json_out {
-        let payload = Json::obj([
+        let mut fields = vec![
             ("output_wav", Json::str(&wav_path)),
             (
                 "output_png",
@@ -205,11 +215,15 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
             ("wav_bytes", Json::num(wav_bytes.len() as f64)),
             ("render_ms", Json::num((render_ms * 100.0).round() / 100.0)),
             ("analysis", report.to_json()),
-        ]);
+        ];
+        if let Some(ref v) = verify_rep {
+            fields.push(("verify", v.to_json()));
+        }
+        let payload = Json::obj(fields);
         println!("{}", payload.to_pretty_string());
     } else {
         println!(
-            "Rendered {} ({:.2}s, {} Hz, {:.1} KB) in {:.1}ms | QA: {} | Peak: {:.1} dBFS | LUFS: {:.1} | Centroid: {:.0} Hz",
+            "Rendered {} ({:.2}s, {} Hz, {:.1} KB) in {:.1}ms | QA: {} | Peak: {:.1} dBFS | LUFS: {:.1} | Centroid: {:.0} Hz | HF_DIFF: {:.3}",
             wav_path,
             report.duration_sec,
             report.sample_rate,
@@ -218,13 +232,30 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
             report.verdict.to_uppercase(),
             report.peak_dbfs,
             report.integrated_lufs,
-            report.spectral_centroid_hz
+            report.spectral_centroid_hz,
+            report.hf_diff_max
         );
         if let Some(ref p) = out_png {
             println!("Visual proof written to {}", p);
         }
         for note in &report.notes {
             println!("  {}", note);
+        }
+        if let Some(ref v) = verify_rep {
+            for c in &v.checks {
+                println!(
+                    "  VERIFY [{}] {} (measured {}, threshold {})",
+                    if c.passed { "PASS" } else { "FAIL" },
+                    c.expr,
+                    c.measured,
+                    c.threshold
+                );
+            }
+        }
+    }
+    if let Some(ref v) = verify_rep {
+        if !v.passed {
+            return Err("One or more --verify assertions failed".to_string());
         }
     }
     Ok(())
@@ -233,6 +264,9 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
 fn cmd_inspect(args: &[String]) -> Result<(), String> {
     let mut wav_path: Option<String> = None;
     let mut out_png: Option<String> = None;
+    let mut from_ms: Option<f64> = None;
+    let mut to_ms: Option<f64> = None;
+    let mut verify_rules: Option<String> = None;
     let mut json_out = false;
 
     let mut i = 0usize;
@@ -242,16 +276,44 @@ fn cmd_inspect(args: &[String]) -> Result<(), String> {
                 i += 1;
                 out_png = Some(args.get(i).ok_or("Missing argument for --png")?.clone());
             }
+            "--from" => {
+                i += 1;
+                let s = args.get(i).ok_or("Missing argument for --from")?;
+                from_ms = Some(analysis::parse_time_ms(s)?);
+            }
+            "--to" => {
+                i += 1;
+                let s = args.get(i).ok_or("Missing argument for --to")?;
+                to_ms = Some(analysis::parse_time_ms(s)?);
+            }
+            "--verify" => {
+                i += 1;
+                verify_rules = Some(args.get(i).ok_or("Missing argument for --verify")?.clone());
+            }
             "--json" => json_out = true,
+            flag if flag.starts_with('-') => {
+                return Err(format!("Unknown flag '{}' in inspect", flag));
+            }
             pos => wav_path = Some(pos.to_string()),
         }
         i += 1;
     }
 
-    let path = wav_path.ok_or("Usage: sona inspect <file.wav> [--png proof.png] [--json]")?;
+    let path = wav_path.ok_or(
+        "Usage: sona inspect <file.wav> [--from 100ms] [--to 500ms] [--verify rules] [--png proof.png] [--json]",
+    )?;
     let bytes = fs::read(&path).map_err(|e| format!("Cannot read '{}': {}", path, e))?;
-    let buf = wav::decode_wav(&bytes)?;
-    let report = analysis::analyze(&buf);
+    let raw_buf = wav::decode_wav(&bytes)?;
+    let (buf, report) = if from_ms.is_some() || to_ms.is_some() {
+        analysis::analyze_window(&raw_buf, from_ms, to_ms)?
+    } else {
+        let rep = analysis::analyze(&raw_buf);
+        (raw_buf, rep)
+    };
+    let verify_rep = match verify_rules {
+        Some(ref rules) => Some(analysis::verify_report(&report, rules)?),
+        None => None,
+    };
 
     if let Some(ref png_path) = out_png {
         let png_bytes = png::render_proof_png(&buf, &report, &path);
@@ -260,21 +322,57 @@ fn cmd_inspect(args: &[String]) -> Result<(), String> {
     }
 
     if json_out {
-        println!("{}", report.to_json().to_pretty_string());
+        if let Some(ref v) = verify_rep {
+            let payload = Json::obj([
+                ("analysis", report.to_json()),
+                ("verify", v.to_json()),
+            ]);
+            println!("{}", payload.to_pretty_string());
+        } else {
+            println!("{}", report.to_json().to_pretty_string());
+        }
     } else {
         println!(
-            "Inspected {} ({:.2}s, {} Hz) | QA: {} | Peak: {:.1} dBFS | RMS: {:.1} dBFS | LUFS: {:.1} | Clipping: {}",
+            "Inspected {} [{:.0}ms..{:.0}ms] ({:.2}s, {} Hz) | QA: {} | Peak: {:.1} dBFS | LUFS: {:.1} | Clip: {} | HF_DIFF: {:.3}",
             path,
+            report.window_from_ms,
+            report.window_to_ms,
             report.duration_sec,
             report.sample_rate,
             report.verdict.to_uppercase(),
             report.peak_dbfs,
-            report.rms_dbfs,
             report.integrated_lufs,
-            report.clipping_samples
+            report.clipping_samples,
+            report.hf_diff_max
         );
         for note in &report.notes {
             println!("  {}", note);
+        }
+        for ev in report.events.iter().filter(|e| e.kind != "onset").take(8) {
+            println!(
+                "  EVENT [{}] {:.1}ms..{:.1}ms ({}): {}",
+                ev.kind.to_uppercase(),
+                ev.t_start_ms,
+                ev.t_end_ms,
+                ev.channel,
+                ev.detail
+            );
+        }
+        if let Some(ref v) = verify_rep {
+            for c in &v.checks {
+                println!(
+                    "  VERIFY [{}] {} (measured {}, threshold {})",
+                    if c.passed { "PASS" } else { "FAIL" },
+                    c.expr,
+                    c.measured,
+                    c.threshold
+                );
+            }
+        }
+    }
+    if let Some(ref v) = verify_rep {
+        if !v.passed {
+            return Err("One or more --verify assertions failed".to_string());
         }
     }
     Ok(())
@@ -400,6 +498,8 @@ fn cmd_batch(args: &[String]) -> Result<(), String> {
 fn cmd_compare(args: &[String]) -> Result<(), String> {
     let mut files: Vec<String> = Vec::new();
     let mut out_png: Option<String> = None;
+    let mut from_ms: Option<f64> = None;
+    let mut to_ms: Option<f64> = None;
     let mut json_out = false;
 
     let mut i = 0usize;
@@ -410,6 +510,16 @@ fn cmd_compare(args: &[String]) -> Result<(), String> {
                 i += 1;
                 out_png = Some(args.get(i).ok_or("Missing argument for --png")?.clone());
             }
+            "--from" => {
+                i += 1;
+                let s = args.get(i).ok_or("Missing argument for --from")?;
+                from_ms = Some(analysis::parse_time_ms(s)?);
+            }
+            "--to" => {
+                i += 1;
+                let s = args.get(i).ok_or("Missing argument for --to")?;
+                to_ms = Some(analysis::parse_time_ms(s)?);
+            }
             flag if flag.starts_with('-') => {
                 return Err(format!("Unknown flag '{}' in compare", flag));
             }
@@ -419,7 +529,7 @@ fn cmd_compare(args: &[String]) -> Result<(), String> {
     }
     if files.len() != 2 {
         return Err(
-            "Usage: sona compare <reference.wav> <candidate.wav> [--png diff.png] [--json]"
+            "Usage: sona compare <reference.wav> <candidate.wav> [--from 0ms] [--to 500ms] [--png diff.png] [--json]"
                 .to_string(),
         );
     }
@@ -427,9 +537,14 @@ fn cmd_compare(args: &[String]) -> Result<(), String> {
         fs::read(&files[0]).map_err(|e| format!("Cannot read '{}': {}", files[0], e))?;
     let cand_bytes =
         fs::read(&files[1]).map_err(|e| format!("Cannot read '{}': {}", files[1], e))?;
-    let ref_buf = wav::decode_wav(&ref_bytes)?;
-    let cand_buf = wav::decode_wav(&cand_bytes)?;
-    let rep = analysis::compare(&ref_buf, &cand_buf);
+    let raw_ref = wav::decode_wav(&ref_bytes)?;
+    let raw_cand = wav::decode_wav(&cand_bytes)?;
+    let (ref_buf, cand_buf, rep) = if from_ms.is_some() || to_ms.is_some() {
+        analysis::compare_window(&raw_ref, &raw_cand, from_ms, to_ms)?
+    } else {
+        let rep = analysis::compare(&raw_ref, &raw_cand);
+        (raw_ref, raw_cand, rep)
+    };
 
     if let Some(ref png_path) = out_png {
         let png_bytes = png::render_compare_png(
@@ -452,13 +567,14 @@ fn cmd_compare(args: &[String]) -> Result<(), String> {
         println!("{}", rep.to_json().to_pretty_string());
     } else {
         println!(
-            "Compare {} vs {} | Match: {:.1}% | Perceptual: {:.1}% (Spectral {:.1}%, Envelope {:.1}%)",
+            "Compare {} vs {} | Match: {:.1}% | Perceptual: {:.1}% (Spectral {:.1}%, Envelope {:.1}%, Lag {:+.1}ms)",
             files[0],
             files[1],
             rep.overall_match_pct,
             rep.perceptual_match_pct,
             rep.spectral_similarity_pct,
-            rep.envelope_similarity_pct
+            rep.envelope_similarity_pct,
+            rep.lag_ms
         );
         println!(
             "  Deltas: LUFS {:+.1} | Peak {:+.1} dB | Centroid {:+.0} Hz | Duration {:+.2}s | Width {:+.2}",
@@ -468,6 +584,17 @@ fn cmd_compare(args: &[String]) -> Result<(), String> {
             rep.delta_duration_sec,
             rep.delta_stereo_width
         );
+        for cell in rep.worst_cells.iter().take(4) {
+            println!(
+                "  Cell [{:.0}..{:.0}ms | {:.0}-{:.0}Hz]: {:+.1} dB ({})",
+                cell.t_start_ms,
+                cell.t_end_ms,
+                cell.band_lo_hz,
+                cell.band_hi_hz,
+                cell.delta_db,
+                cell.likely_cause
+            );
+        }
         for hint in &rep.hints {
             println!("  Hint: {}", hint);
         }
@@ -1039,12 +1166,12 @@ fn print_help() {
         r#"sona {} — Pure-Rust declarative procedural audio & sound-design engine for AI agents
 
 USAGE:
-  sona render <file.sona | -e "code" | --preset NAME> [-o out.wav] [--png proof.png] [--var k=v] [--rate 48000] [--seed N] [--json]
+  sona render <file.sona | -e "code" | --preset NAME> [-o out.wav] [--png proof.png] [--var k=v] [--verify rules] [--rate 48000] [--seed N] [--json]
   sona reverse <input.wav> [--mode hifi|synth|smart|ddsp] [--effort 0.25] [-o out.sona] [--wav rec.wav] [--png diff.png] [--iters 48] [--json]
   sona fit --soft <soft.wav...> [--hard <hard.wav...>] [-o machine.sona] [--wav preview.wav] [--name label] [--json]
   sona mutate <patch.sona> [--count 6] [-o out_dir] [--png]
-  sona inspect <file.wav> [--png proof.png] [--json]
-  sona compare <reference.wav> <candidate.wav> [--png diff.png] [--json]
+  sona inspect <file.wav> [--from 0ms] [--to 500ms] [--verify rules] [--png proof.png] [--json]
+  sona compare <reference.wav> <candidate.wav> [--from 0ms] [--to 500ms] [--png diff.png] [--json]
   sona presets [NAME | --json]
   sona check <file.sona>
   sona batch <dir> -o <out_dir> [--png]
