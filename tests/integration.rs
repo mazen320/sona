@@ -989,3 +989,39 @@ mix(click, body) |> normalize(-14LUFS) |> limit(-1.2dB)
     assert_eq!(qa.clipping_samples, 0);
 }
 
+#[test]
+fn test_ddsp_decompiler_beats_chance_and_passes_qa() {
+    // Three layers, three onsets, a pitch sweep: nothing here is a template.
+    let target_code = r#"
+duration 260ms
+seed 7
+let zap = square(ramp(1400Hz, 260Hz), pw=0.3, dur=120ms) |> env(1ms, 110ms) |> gain(-6dB)
+let body = sine(180Hz) |> env(1ms, 200ms)
+let air = at(40ms, noise(white) |> bpf(5200Hz, q=1.2) |> env(1ms, 60ms) |> gain(-8dB))
+mix(zap, body, air) |> normalize(-14LUFS) |> limit(-1.2dB)
+"#;
+    let target = dsl::render_source(target_code, &RenderOptions::default()).expect("render target");
+    let res = sona::reverse::reverse_audio(
+        &target,
+        &sona::reverse::ReverseOptions {
+            mode: sona::reverse::ReverseMode::parse("ddsp").unwrap(),
+            max_iters: 0,
+            effort: 0.05,
+            label: "zap".to_string(),
+        },
+    )
+    .expect("ddsp decompile succeeded");
+    let lines = res.code.lines().filter(|l| !l.trim().is_empty()).count();
+    assert!(lines <= 15 && !res.code.contains("partials("), "unreadable output:
+{}", res.code);
+    assert!(
+        res.comparison.perceptual_match_pct >= 75.0,
+        "perceptual match {:.1}%
+{}",
+        res.comparison.perceptual_match_pct,
+        res.code
+    );
+    let qa = analysis::analyze(&res.reconstructed);
+    assert_eq!(qa.verdict, "pass", "QA failed: {:?}", qa.notes);
+    assert_eq!(qa.clipping_samples, 0);
+}

@@ -30,6 +30,8 @@ This repository is **`sona`** (`v0.7.0`) — a zero-dependency, pure safe-Rust (
 | `src/dsp/effects.rs` | `envelope`, `fade`, `svf_filter`, `ladder`, `eq`, `transient`, `formant`, `comb`, `haas`, `compress`, `sidechain`, `seamless`, `drive`, `bitcrush`, `chorus`, `delay`, `reverb` (allpass + 4-ch FDN), `trim` (2 ms de-click), `normalize`, `limit` (5 ms lookahead), `pitch_resample` |
 | `src/dsl/` | Lexer, recursive-descent parser (`MAX_PARSE_DEPTH=64`), evaluator (`eval.rs`), `param` declarations, `dsl_reference()` |
 | `src/analysis.rs` | ITU-R BS.1770 LUFS, 6-band FFT energy, spectral centroid/flatness, 16×24 2D STFT `compare()` |
+| `src/decompile/` | Psychoacoustic judge (`score.rs`), editable `Recipe` space, CMA-ES / gradient search (`--mode smart` / `--mode ddsp`) |
+| `src/ddsp/` | Experimental differentiable DSP: exact spectral-loss gradients, `Recipe` twin, 128-param bank (see `RESEARCH_DDSP.md`, `cargo bench --bench ddsp`) |
 | `src/reverse.rs` | Audio → Code (`--mode hifi` 40-partial SMS, `--mode synth` classic patches) |
 | `src/png.rs` | Pure-Rust PNG encoder for 1120×580 acoustic proofs & split-screen compare diffs |
 | `src/pack.rs` | QA-gated `sona pack` + TypeScript (`--ts`), Godot 4 (`--gd`), Unity C# (`--cs`) codegen |

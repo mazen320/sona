@@ -474,19 +474,9 @@ pub fn pad(
     })
 }
 
-/// Physical Modal Resonator Bank: excites a set of material-specific resonant modes
-/// with a short physical strike impulse (realistic wood, glass, ceramic, metal, stone, marimba).
-pub fn modal(
-    sample_rate: u32,
-    frames: usize,
-    base_hz: f64,
-    material: &str,
-    decay_sec: f64,
-    strike: f64,
-    rng: &mut Rng,
-) -> AudioBuffer {
-    // Each mode: (frequency_ratio, relative_amplitude, relative_decay_multiplier)
-    let modes: &[(f64, f64, f64)] = match material.to_ascii_lowercase().as_str() {
+/// Modes of a struck material: (frequency ratio, relative amplitude, relative decay).
+pub(crate) fn modal_table(material: &str) -> &'static [(f64, f64, f64)] {
+    match material.to_ascii_lowercase().as_str() {
         "wood" => &[
             (1.00, 1.00, 1.00),
             (2.76, 0.45, 0.58),
@@ -539,8 +529,21 @@ pub fn modal(
             (4.07, 0.20, 0.38),
             (5.40, 0.12, 0.24),
         ],
-    };
+    }
+}
 
+/// Physical Modal Resonator Bank: excites a set of material-specific resonant modes
+/// with a short physical strike impulse (realistic wood, glass, ceramic, metal, stone, marimba).
+pub fn modal(
+    sample_rate: u32,
+    frames: usize,
+    base_hz: f64,
+    material: &str,
+    decay_sec: f64,
+    strike: f64,
+    rng: &mut Rng,
+) -> AudioBuffer {
+    let modes = modal_table(material);
     let sr = sample_rate as f64;
     let nyquist = sr * 0.46;
     let decay_sec = decay_sec.max(0.012);

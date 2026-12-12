@@ -74,7 +74,7 @@ impl Kind {
         matches!(self, Band(_) | Sweep(_) | Arc(_) | High(_) | Low(_) | Hat | Snare)
     }
     /// Generators that carry their own decay and take no `env()`.
-    fn self_decaying(self) -> bool {
+    pub(crate) fn self_decaying(self) -> bool {
         matches!(self, Bell | Modes | Modal(_) | Kick | Pluck | Hat | Snare)
     }
     pub fn gateable(self) -> bool {
@@ -198,7 +198,7 @@ impl Ctx {
         unlog(sec, MIN_DECAY, self.max_decay())
     }
 
-    fn layer(&self, l: &Layer) -> String {
+    fn layer(&self, l: &Layer, noise_tune: bool) -> String {
         let g = &l.g;
         let f = log(g[F], FREQ.0, FREQ.1);
         let nf = log(g[F], NOISE_FREQ.0, NOISE_FREQ.1);
@@ -211,6 +211,7 @@ impl Ctx {
         };
         let q = log(g[P], 0.5, 9.0);
         let unit = 0.05 + 0.95 * g[P];
+        let noise_pitch = if noise_tune { "*tune" } else { "" };
         let mut s = match l.kind {
             Sine => format!("sine({}{gate})", pitch(f)),
             Tri => format!("tri({}{gate})", pitch(f)),
@@ -278,11 +279,11 @@ impl Ctx {
                 num(unit),
                 ms(decay)
             ),
-            Band(c) => format!("noise({c}{gate}) |> bpf({}*bright, q={})", hz(nf), num(q)),
-            High(c) => format!("noise({c}{gate}) |> hpf({}*bright, q={})", hz(nf), num(log(g[P], 0.5, 3.0))),
-            Low(c) => format!("noise({c}{gate}) |> lpf({}*bright, q={})", hz(nf), num(log(g[P], 0.5, 3.0))),
+            Band(c) => format!("noise({c}{gate}) |> bpf({}*bright{noise_pitch}, q={})", hz(nf), num(q)),
+            High(c) => format!("noise({c}{gate}) |> hpf({}*bright{noise_pitch}, q={})", hz(nf), num(log(g[P], 0.5, 3.0))),
+            Low(c) => format!("noise({c}{gate}) |> lpf({}*bright{noise_pitch}, q={})", hz(nf), num(log(g[P], 0.5, 3.0))),
             Sweep(c) => format!(
-                "noise({c}, dur={}*length) |> bpf(ramp({}*bright, {}*bright), q={})",
+                "noise({c}, dur={}*length) |> bpf(ramp({}*bright{noise_pitch}, {}*bright{noise_pitch}), q={})",
                 ms(dur),
                 hz(nf),
                 hz(log(g[F2], NOISE_FREQ.0, NOISE_FREQ.1)),
@@ -339,11 +340,24 @@ impl Ctx {
     }
 
     pub fn emit(&self, r: &Recipe) -> String {
+        self.emit_mastered(r, false, -1.5)
+    }
+
+    pub(super) fn emit_ddsp(&self, r: &Recipe) -> String {
+        self.emit_mastered(r, true, -1.2)
+    }
+
+    fn emit_mastered(&self, r: &Recipe, noise_tune: bool, ceiling: f64) -> String {
+        let crop = if noise_tune {
+            format!("|> trim(0ms, {}) ", ms(self.dur))
+        } else {
+            String::new()
+        };
         let saturate = if r.saturate { "|> drive((bright-1)*3) " } else { "" };
         let fade = if r.fade { "|> fade(in=0ms, out=40ms) " } else { "" };
         format!(
-            "{}  {saturate}|> eq(low=weight, high=(bright-1)*10dB, low_freq={}, high_freq={})\n  {fade}|> normalize({}LUFS) |> limit(-1.5dB)\n",
-            self.emit_unmastered(r),
+            "{}  {crop}{saturate}|> eq(low=weight, high=(bright-1)*10dB, low_freq={}, high_freq={})\n  {fade}|> normalize({}LUFS) |> limit({ceiling}dB)\n",
+            self.emit_body(r, noise_tune),
             hz(self.weight_hz),
             hz(self.bright_hz),
             num(self.lufs)
@@ -353,12 +367,16 @@ impl Ctx {
     /// Everything above the mastering lines. Those are neutral at default knobs
     /// and the score ignores level, so the search skips rendering them.
     pub fn emit_unmastered(&self, r: &Recipe) -> String {
+        self.emit_body(r, false)
+    }
+
+    fn emit_body(&self, r: &Recipe, noise_tune: bool) -> String {
         let names = layer_names(r, self);
         let body: Vec<String> = r
             .layers
             .iter()
             .zip(&names)
-            .map(|(l, n)| format!("let {n} = {}", self.layer(l)))
+            .map(|(l, n)| format!("let {n} = {}", self.layer(l, noise_tune)))
             .collect();
         let uses = |k: &str| body.iter().any(|b| b.contains(k));
         let mut out = format!("duration {}ms\n", num(self.dur * 1000.0));

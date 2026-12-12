@@ -1040,7 +1040,7 @@ fn print_help() {
 
 USAGE:
   sona render <file.sona | -e "code" | --preset NAME> [-o out.wav] [--png proof.png] [--var k=v] [--rate 48000] [--seed N] [--json]
-  sona reverse <input.wav> [--mode hifi|synth|smart] [--effort 0.25] [-o out.sona] [--wav rec.wav] [--png diff.png] [--iters 48] [--json]
+  sona reverse <input.wav> [--mode hifi|synth|smart|ddsp] [--effort 0.25] [-o out.sona] [--wav rec.wav] [--png diff.png] [--iters 48] [--json]
   sona fit --soft <soft.wav...> [--hard <hard.wav...>] [-o machine.sona] [--wav preview.wav] [--name label] [--json]
   sona mutate <patch.sona> [--count 6] [-o out_dir] [--png]
   sona inspect <file.wav> [--png proof.png] [--json]

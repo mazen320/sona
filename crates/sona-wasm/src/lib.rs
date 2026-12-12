@@ -12,6 +12,7 @@ use std::alloc::{Layout, alloc, dealloc};
 use std::slice;
 
 use sona::analysis;
+use sona::decompile::ddsp::{self, Strategy};
 use sona::dsl::{self, RenderOptions};
 use sona::json::{self, Json, base64_encode};
 use sona::png;
@@ -205,12 +206,22 @@ pub extern "C" fn sona_reverse(wav_ptr: *const u8, wav_len: usize) -> u64 {
     sona_reverse_mode(wav_ptr, wav_len, 0)
 }
 
+/// Flags 2 (direct gain genes) and 3 (fit and distill) return an experimental
+/// code-only response. Flags 0 and 1 retain the existing reverse response.
 #[unsafe(no_mangle)]
 pub extern "C" fn sona_reverse_mode(wav_ptr: *const u8, wav_len: usize, mode_flag: u32) -> u64 {
     if wav_ptr.is_null() || wav_len < 44 {
         return return_string(
             Json::obj([("error", Json::str("Invalid or empty WAV buffer"))]).to_compact_string(),
         );
+    }
+    let ddsp_strategy = match mode_flag {
+        2 => Some(Strategy::Direct),
+        3 => Some(Strategy::Distill),
+        _ => None,
+    };
+    if ddsp_strategy.is_some() && wav_len > 4 * 1024 * 1024 {
+        return return_string(Json::obj([("error", Json::str("DDSP WAV exceeds 4 MiB"))]).to_compact_string());
     }
     let wav_bytes = unsafe { slice::from_raw_parts(wav_ptr, wav_len) };
     let reference = match wav::decode_wav(wav_bytes) {
@@ -222,6 +233,14 @@ pub extern "C" fn sona_reverse_mode(wav_ptr: *const u8, wav_len: usize, mode_fla
             );
         }
     };
+    if let Some(strategy) = ddsp_strategy {
+        let response = match ddsp::decompile(&reference, strategy) {
+            Ok(code) => Json::obj([("ok", Json::Bool(true)), ("code", Json::str(code))]),
+            Err(error) => Json::obj([("error", Json::str(error))]),
+        };
+        return return_string(response.to_compact_string());
+    }
+
     let mode = if mode_flag == 1 {
         ReverseMode::Synth
     } else {

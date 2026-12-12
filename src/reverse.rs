@@ -18,6 +18,8 @@ pub enum ReverseMode {
     Synth,
     /// Multi-layer psychoacoustic Audio Decompiler (CMA-ES + structural evolution + pruning -> <=15 readable lines).
     Smart,
+    /// Experimental: the `Smart` search tuned by exact gradients (`crate::ddsp`) instead of CMA-ES.
+    Ddsp,
 }
 
 impl ReverseMode {
@@ -26,8 +28,9 @@ impl ReverseMode {
             "hifi" | "hi-fi" | "sms" | "accurate" => Ok(ReverseMode::HiFi),
             "synth" | "compact" | "patch" => Ok(ReverseMode::Synth),
             "smart" | "decompile" | "clean" => Ok(ReverseMode::Smart),
+            "ddsp" | "gradient" => Ok(ReverseMode::Ddsp),
             other => Err(format!(
-                "Unknown reverse mode '{}': expected 'hifi', 'synth', or 'smart'",
+                "Unknown reverse mode '{}': expected 'hifi', 'synth', 'smart', or 'ddsp'",
                 other
             )),
         }
@@ -166,7 +169,7 @@ pub fn reverse_audio(reference: &AudioBuffer, opts: &ReverseOptions) -> Result<R
     if opts.mode == ReverseMode::HiFi {
         return reverse_hifi_sms(reference, &ref_report, opts);
     }
-    if opts.mode == ReverseMode::Smart {
+    if matches!(opts.mode, ReverseMode::Smart | ReverseMode::Ddsp) {
         return reverse_smart_decompile(reference, opts);
     }
 
@@ -1114,13 +1117,18 @@ fn reverse_smart_decompile(
     opts: &ReverseOptions,
 ) -> Result<ReverseResult, String> {
     let target = crate::decompile::search::Target::new(reference.clone())?;
-    let dec = crate::decompile::search::decompile(&target, opts.effort, false)?;
+    use crate::decompile::search::{Engine, decompile_with};
+    let (engine, label) = match opts.mode {
+        ReverseMode::Ddsp => (Engine::Gradient, "decompile-ddsp"),
+        _ => (Engine::CmaEs, "decompile-smart"),
+    };
+    let dec = decompile_with(&target, engine, opts.effort, false)?;
     let comparison = analysis::compare(&target.audio, &dec.audio);
     let wav_est_bytes = (44 + reference.len() * 4) as f64;
     let compression_ratio = wav_est_bytes / (dec.code.len().max(1) as f64);
     Ok(ReverseResult {
         archetype: format!(
-            "decompile-smart ({} evals, {} pruned)",
+            "{label} ({} evals, {} pruned)",
             dec.evals, dec.pruned
         ),
         code: dec.code,
@@ -1136,5 +1144,5 @@ fn reverse_smart_decompile(
     _reference: &AudioBuffer,
     _opts: &ReverseOptions,
 ) -> Result<ReverseResult, String> {
-    Err("ReverseMode::Smart requires native multi-threaded CLI/MCP execution; use 'hifi' or 'synth' in WASM.".to_string())
+    Err("The 'smart' and 'ddsp' modes require native multi-threaded CLI/MCP execution; use 'hifi' or 'synth' in WASM.".to_string())
 }

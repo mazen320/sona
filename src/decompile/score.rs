@@ -18,32 +18,33 @@ use std::f32::consts::PI;
 use std::sync::Arc;
 
 /// (window, hop, bands) at 44.1 kHz.
-const RES: [(usize, usize, usize); 3] = [(256, 128, 18), (1024, 256, 48), (4096, 1024, 116)];
+pub(crate) const RES: [(usize, usize, usize); 3] = [(256, 128, 18), (1024, 256, 48), (4096, 1024, 116)];
 const F_LO: f32 = 35.0;
 const F_HI: f32 = 18_000.0;
 /// Dynamic range considered audible below the loudest target cell.
-const FLOOR: f32 = 1e-5;
-const OCTAVES: usize = 9;
+pub(crate) const FLOOR: f32 = 1e-5;
+pub(crate) const OCTAVES: usize = 9;
 
-struct Plan {
-    n: usize,
+pub(crate) struct Plan {
+    pub(crate) n: usize,
+    pub(crate) sr: f32,
     window: Vec<f32>,
     /// Per butterfly stage, contiguous cos/sin tables so the loops vectorise.
     twiddle: Vec<(Vec<f32>, Vec<f32>)>,
     rev: Vec<u32>,
     /// Per band: first bin and triangular weights (including ear weighting).
-    bands: Vec<(usize, Vec<f32>)>,
-    centers: Vec<f32>,
+    pub(crate) bands: Vec<(usize, Vec<f32>)>,
+    pub(crate) centers: Vec<f32>,
     /// Masking lost from band k-1 to k (upward) and from k+1 to k (downward).
-    mask_up: Vec<f32>,
-    mask_down: Vec<f32>,
+    pub(crate) mask_up: Vec<f32>,
+    pub(crate) mask_down: Vec<f32>,
     /// Forward masking kept from one frame to the next.
-    mask_time: f32,
+    pub(crate) mask_time: f32,
     /// Bin ranges of octave regions, used for tonality at the longest window.
-    octaves: Vec<(usize, usize)>,
+    pub(crate) octaves: Vec<(usize, usize)>,
 }
 
-fn ear_weight(hz: f32) -> f32 {
+pub(crate) fn ear_weight(hz: f32) -> f32 {
     // A-weighting at 40% strength: quiet-ear contour without deleting sub bass.
     let f2 = hz * hz;
     let ra = 12194f32.powi(2) * f2 * f2
@@ -96,6 +97,7 @@ impl Plan {
             .collect();
         Plan {
             n,
+            sr,
             window: (0..n)
                 .map(|i| 0.5 - 0.5 * (2.0 * PI * (i as f32 + 0.5) / n as f32).cos())
                 .collect(),
@@ -161,7 +163,7 @@ thread_local! {
     static PLANS: RefCell<HashMap<PlanKey, Arc<Plan>>> = RefCell::new(HashMap::new());
 }
 
-fn plan(sr: u32, r: usize) -> Arc<Plan> {
+pub(crate) fn plan(sr: u32, r: usize) -> Arc<Plan> {
     PLANS.with(|p| {
         p.borrow_mut()
             .entry((sr, r))

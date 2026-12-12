@@ -8,6 +8,7 @@
 //! layer seeding, structural evolution, and part pruning to emit <=15-line readable
 //! `.sona` scripts with 4 live `param` knobs and zero `partials()` dumps.
 
+pub mod ddsp;
 pub mod recipe;
 pub mod score;
 #[cfg(not(target_arch = "wasm32"))]

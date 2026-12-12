@@ -1,19 +1,32 @@
-//! WAV -> recipe: layered template tournament, CMA-ES refinement, structural
-//! evolution, then pruning. Deterministic for a given target and effort.
+//! WAV -> recipe: layered template tournament, refinement (CMA-ES or gradient),
+//! structural evolution, then pruning. Deterministic for a given target and effort.
 
 use super::recipe::*;
 use super::score::{Distance, Fingerprint, distance};
 use crate::analysis;
+use crate::ddsp::fit::{self, Schedule};
+use crate::ddsp::loss::SpectralLoss;
+use crate::ddsp::recipe::Twin;
 use crate::dsl::{self, RenderOptions};
 use crate::dsp::fft::{Complex, fft_in_place, hann_window};
 use crate::dsp::{AudioBuffer, Rng};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
+/// How continuous parameters are tuned once a structure is chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Engine {
+    /// Derivative-free, through the full DSL renderer.
+    CmaEs,
+    /// Adam + L-BFGS on exact gradients (`crate::ddsp`).
+    Gradient,
+}
+
 pub struct Target {
     pub audio: AudioBuffer,
     pub print: Fingerprint,
     pub ctx: Ctx,
+    pub loss: SpectralLoss,
     feat: Features,
 }
 
@@ -289,7 +302,9 @@ impl Target {
             bright_hz: (2f64.powf(print.centroid_oct() as f64) * 1.3).clamp(800.0, 6500.0),
             weight_hz: (2f64.powf(print.centroid_oct() as f64) * 0.7).clamp(90.0, 1500.0),
         };
-        Ok(Target { audio, print, ctx, feat })
+        let mono: Vec<f64> = audio.mono_mix().iter().map(|v| *v as f64).collect();
+        let loss = SpectralLoss::new(&mono, audio.sample_rate);
+        Ok(Target { audio, print, ctx, loss, feat })
     }
 
     pub fn eval(&self, r: &Recipe) -> f64 {
@@ -568,6 +583,23 @@ fn templates() -> Vec<Recipe> {
     sets.iter().map(|s| Recipe::of(s)).collect()
 }
 
+/// Deliberately over-complete starts. Descent tunes all layers at once, which a
+/// sampler cannot do in ~40 dimensions; pruning then removes the passengers.
+fn rich_templates() -> Vec<Recipe> {
+    use Kind::*;
+    let sets: &[&[Kind]] = &[
+        &[Band("white"), Chirp, Modes, Sine, Arc("pink")],
+        &[Modes, Modes, Band("white"), Band("pink"), Sine],
+        &[Square, Saw, Bell, Fm, High("white")],
+        &[Sine, Sine, Sine, Sine, High("white")],
+        &[Kick, Modal("metal"), Band("pink"), Band("white"), Chirp],
+        &[SquareSweep, SawSweep, Modes, Band("white"), Low("brown")],
+        &[Tri, Tri, Modal("wood"), Band("white"), Fm],
+        &[Square, Square, Square, Modes, Sine],
+    ];
+    sets.iter().flat_map(|s| [Recipe::of(s), Recipe::of(s), Recipe::of(s)]).collect()
+}
+
 fn mutate(t: &Target, parent: &Recipe, rng: &mut Rng) -> Recipe {
     let mut r = parent.clone();
     let i = ((unit(rng) * r.layers.len() as f64) as usize).min(r.layers.len() - 1);
@@ -635,7 +667,101 @@ impl Scored {
     }
 }
 
-fn refine(t: &Target, r: &Recipe, sigma: f64, budget: usize, rng: &mut Rng, evals: &AtomicUsize) -> Scored {
+/// Gradient counterpart of one CMA run: `sigma` picks how far to travel and
+/// `steps` counts gradients (each costs two to three renders).
+fn descend(t: &Target, r: &Recipe, sigma: f64, steps: usize, evals: &AtomicUsize) -> Scored {
+    let schedule = if sigma >= 0.1 {
+        Schedule { coarse: steps / 2, fine: steps / 2, polish: 0, lr: 0.05 }
+    } else if sigma >= 0.06 {
+        Schedule { coarse: 0, fine: steps, polish: 0, lr: 0.04 }
+    } else {
+        Schedule { coarse: 0, fine: steps / 2, polish: steps / 2, lr: 0.5 * sigma }
+    };
+    let twin = Twin { ctx: &t.ctx, sample_rate: t.audio.sample_rate, snap: true };
+    let (recipe, found) = fit::refine(&twin, &t.loss, r, schedule);
+    evals.fetch_add(found.steps, Ordering::Relaxed);
+    let (before, loss) = (t.eval(r), t.eval(&recipe));
+    if loss <= before { Scored { recipe, loss } } else { Scored { recipe: r.clone(), loss: before } }
+}
+
+/// How much work each stage does. Budgets are renders for CMA-ES, gradient
+/// steps for the gradient engine.
+struct Plan {
+    starts: usize,
+    screen: usize,
+    template: usize,
+    keep_templates: usize,
+    settle: usize,
+    pool: usize,
+    generations: usize,
+    jobs: usize,
+    tries: usize,
+    child: usize,
+    /// Children per generation that get `settle` more work.
+    promote: usize,
+    finalists: usize,
+    polish: usize,
+    prune: usize,
+    last: usize,
+}
+
+impl Plan {
+    fn new(engine: Engine, effort: f64) -> Self {
+        let b = |n: usize| ((n as f64 * effort) as usize).max(20);
+        if engine == Engine::Gradient {
+            // Short descents from many structures beat long ones from a few.
+            let more = |n: f64| ((n * (effort / 0.25).sqrt()) as usize).max(8);
+            return Plan {
+                starts: if effort < 0.5 { 1 } else { 3 },
+                screen: 8,
+                template: 24,
+                keep_templates: 16,
+                settle: 40,
+                pool: 10,
+                generations: if effort <= 0.15 { (effort * 40.0) as usize } else { more(10.0) },
+                jobs: 64,
+                tries: 6,
+                child: 10,
+                promote: 16,
+                finalists: 4,
+                polish: more(60.0),
+                prune: more(30.0),
+                last: more(80.0),
+            };
+        }
+        let step = |fast: usize, balanced: usize, full: usize| {
+            if effort <= 0.15 {
+                fast
+            } else if effort < 0.5 {
+                balanced
+            } else {
+                full
+            }
+        };
+        Plan {
+            starts: step(1, 2, 5),
+            screen: step(6, 14, 14),
+            template: b(260),
+            keep_templates: step(12, 32, 32),
+            settle: b(500),
+            pool: step(8, 14, 14),
+            generations: step(2, 4, 16),
+            jobs: step(16, 36, 72),
+            tries: step(4, 8, 8),
+            child: b(260),
+            promote: 0,
+            finalists: step(4, 8, 8),
+            polish: b(2200),
+            prune: b(700),
+            last: b(1500),
+        }
+    }
+}
+
+fn refine(t: &Target, e: Engine, r: &Recipe, sigma: f64, budget: usize, rng: &mut Rng, evals: &AtomicUsize) -> Scored {
+    if e == Engine::Gradient {
+        return descend(t, r, sigma, budget, evals);
+    }
     let work = |v: &[f64]| {
         let mut c = r.clone();
         c.set_genes(v);
@@ -669,10 +795,15 @@ fn select(mut pool: Vec<Scored>, keep: usize, per_shape: usize) -> Vec<Scored> {
 
 /// Search effort multiplier: 0.1 = fast (~3-8s), 0.25 = balanced, 1.0 = full benchmark quality.
 pub fn decompile(t: &Target, effort: f64, verbose: bool) -> Result<Decompiled, String> {
+    decompile_with(t, Engine::CmaEs, effort, verbose)
+}
+
+/// `decompile` with a choice of optimiser.
+pub fn decompile_with(t: &Target, engine: Engine, effort: f64, verbose: bool) -> Result<Decompiled, String> {
     let effort = effort.clamp(0.05, 3.0);
     let clock = std::time::Instant::now();
     let evals = AtomicUsize::new(0);
-    let b = |n: usize| ((n as f64 * effort) as usize).max(20);
+    let plan = Plan::new(engine, effort);
     let rng_for = |stage: u64, i: usize| Rng::new(stage * 1_000_003 + i as u64);
     let log = |stage: &str, best: &Scored| {
         if verbose {
@@ -692,92 +823,76 @@ pub fn decompile(t: &Target, effort: f64, verbose: bool) -> Result<Decompiled, S
     }
 
     // 1. Tournament: every template from several measured starting points.
-    let bank = templates();
-    let starts_per_tpl = if effort <= 0.15 {
-        1
-    } else if effort < 0.5 {
-        2
-    } else {
-        5
-    };
-    let screen_tries = if effort <= 0.15 { 6 } else { 14 };
-    let starts: Vec<usize> = (0..bank.len() * starts_per_tpl).collect();
+    let mut bank = templates();
+    if engine == Engine::Gradient {
+        bank.extend(rich_templates());
+    }
+    let starts: Vec<usize> = (0..bank.len() * plan.starts).collect();
     let pool = par_map(&starts, |i, _| {
         let mut rng = rng_for(1, i);
         let mut r = bank[i % bank.len()].clone();
         let mut best = (f64::MAX, r.clone());
-        for _ in 0..screen_tries {
+        for _ in 0..plan.screen {
             t.seed_recipe(&mut r, &mut rng);
             let v = t.eval(&r);
             if v < best.0 {
                 best = (v, r.clone());
             }
         }
-        evals.fetch_add(screen_tries, Ordering::Relaxed);
-        refine(t, &best.1, 0.14, b(260), &mut rng, &evals)
+        evals.fetch_add(plan.screen, Ordering::Relaxed);
+        refine(t, engine, &best.1, 0.14, plan.template, &mut rng, &evals)
     });
-    let keep_tpl = if effort <= 0.15 { 12 } else { 32 };
-    let mut pool = select(pool, keep_tpl, 2);
+    let mut pool = select(pool, plan.keep_templates, 2);
     log("templates", &pool[0]);
-    let polished = par_map(&pool, |i, s| refine(t, &s.recipe, 0.06, b(500), &mut rng_for(2, i), &evals));
+    let polished = par_map(&pool, |i, s| refine(t, engine, &s.recipe, 0.06, plan.settle, &mut rng_for(2, i), &evals));
     pool.extend(polished);
-    pool = select(pool, if effort <= 0.15 { 8 } else { 14 }, 2);
+    pool = select(pool, plan.pool, 2);
     log("refine", &pool[0]);
 
     // 2. Structural evolution: add / drop / swap parts, re-tune, keep winners.
     let mut stale = 0;
-    let max_gens = if effort <= 0.15 {
-        2
-    } else if effort < 0.5 {
-        4
-    } else {
-        16
-    };
-    let evolve_jobs = if effort <= 0.15 {
-        16
-    } else if effort < 0.5 {
-        36
-    } else {
-        72
-    };
-    for generation in 0..max_gens {
+    for generation in 0..plan.generations {
         if stale == 4 {
             break;
         }
         let before = pool[0].cost();
-        let jobs: Vec<usize> = (0..evolve_jobs).collect();
+        let jobs: Vec<usize> = (0..plan.jobs).collect();
         let kids = par_map(&jobs, |j, _| {
             let mut rng = rng_for(10 + generation as u64, j);
             let rank = unit(&mut rng);
             let parent = &pool[((rank * rank * pool.len() as f64) as usize).min(pool.len() - 1)].recipe;
             let mut best = (f64::MAX, parent.clone());
-            let tries = if effort <= 0.15 { 4 } else { 8 };
-            for _ in 0..tries {
+            for _ in 0..plan.tries {
                 let m = mutate(t, parent, &mut rng);
                 let v = t.eval(&m);
                 if v < best.0 {
                     best = (v, m);
                 }
             }
-            evals.fetch_add(tries, Ordering::Relaxed);
-            refine(t, &best.1, 0.07, b(260), &mut rng, &evals)
+            evals.fetch_add(plan.tries, Ordering::Relaxed);
+            refine(t, engine, &best.1, 0.07, plan.child, &mut rng, &evals)
         });
+        // Successive halving: only promising children earn a real descent.
+        let promising = if plan.promote > 0 { select(kids.clone(), plan.promote, 2) } else { Vec::new() };
+        let grown = par_map(&promising, |j, s| {
+            refine(t, engine, &s.recipe, 0.05, plan.settle, &mut rng_for(40 + generation as u64, j), &evals)
+        });
+        pool.extend(grown);
         pool.extend(kids);
-        pool = select(pool, if effort <= 0.15 { 8 } else { 14 }, 2);
+        pool = select(pool, plan.pool, 2);
         stale = if pool[0].cost() < before - 0.003 { 0 } else { stale + 1 };
-        if generation % 4 == 3 {
+        if verbose {
             log("evolve", &pool[0]);
         }
     }
 
     // 3. Deep polish of the finalists.
-    let finalist_n = if effort <= 0.15 { 4 } else { 8 };
-    let finalists: Vec<Scored> = pool.into_iter().take(finalist_n).collect();
+    let finalists: Vec<Scored> = pool.into_iter().take(plan.finalists).collect();
     let jobs: Vec<(usize, f64)> = (0..finalists.len())
         .flat_map(|i| [(i, 0.03), (i, 0.08), (i, 0.15)])
         .collect();
     let mut pool = par_map(&jobs, |j, &(i, sigma)| {
-        refine(t, &finalists[i].recipe, sigma, b(2200), &mut rng_for(50, j), &evals)
+        refine(t, engine, &finalists[i].recipe, sigma, plan.polish, &mut rng_for(50, j), &evals)
     });
     pool.extend(finalists);
     let mut best = select(pool, 1, 1).remove(0);
@@ -791,7 +906,7 @@ pub fn decompile(t: &Target, effort: f64, verbose: bool) -> Result<Decompiled, S
             break;
         }
         let tried = par_map(&options, |j, r| {
-            refine(t, r, 0.04, b(700), &mut rng_for(60 + pruned as u64, j), &evals)
+            refine(t, engine, r, 0.04, plan.prune, &mut rng_for(60 + pruned as u64, j), &evals)
         });
         let next = tried.into_iter().min_by(|a, b| a.cost().total_cmp(&b.cost())).unwrap();
         if next.cost() > best.cost() {
@@ -801,7 +916,7 @@ pub fn decompile(t: &Target, effort: f64, verbose: bool) -> Result<Decompiled, S
         best = next;
     }
     let jobs: Vec<f64> = vec![0.01, 0.02, 0.04, 0.08];
-    let mut last = par_map(&jobs, |j, &s| refine(t, &best.recipe, s, b(1500), &mut rng_for(90, j), &evals));
+    let mut last = par_map(&jobs, |j, &s| refine(t, engine, &best.recipe, s, plan.last, &mut rng_for(90, j), &evals));
     last.push(best);
     let mut best = select(last, 1, 1).remove(0);
     best.recipe.normalize_gains();

@@ -3,6 +3,7 @@
 //! synthesis engine built for AI agents (CLI + MCP Server + WASM + Visual Proof + Web Studio).
 
 pub mod analysis;
+pub mod ddsp;
 pub mod decompile;
 pub mod dsl;
 pub mod dsp;
