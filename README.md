@@ -44,7 +44,7 @@ mix(bell(E6, decay=180ms), at(70ms, bell(B6, decay=220ms)))
 
 **What to expect:** sounds are *synthesized*, so they sound like a good synth, not like a recording. The automatic QA catches clipping, silence, DC offset and phase problems. It cannot tell you whether a sound is *good*, so listen before you ship.
 
-This is `v0.7`, so the language may still change between minor versions.
+This is `v0.8`, so the language may still change between minor versions.
 
 ---
 
@@ -133,16 +133,20 @@ sona render bowl.sona --var force=1.2 --var damping=2.0 -o damped_hard.wav
 
 ### Single-Clip Audio → Code (`sona reverse`)
 
-`sona reverse` takes a short WAV and turns it into editable `.sona` code in three modes:
+`sona reverse` takes a short WAV and turns it into editable `.sona` code in four modes:
 
 ```bash
+sona reverse click.wav --mode ddsp --effort 0.08 -o click.sona --png compare.png    # pure-Rust autodiff DDSP (19x faster tuning + Wasserstein-1 pitch transport)
 sona reverse click.wav --mode smart --effort 0.25 -o click.sona --png compare.png   # <=15 readable lines, 4 live param knobs (CMA-ES + Bark perceptual ears)
 sona reverse chime.wav --mode hifi -o chime.sona --png compare.png                  # tracks up to 40 partials (SMS resynthesis)
 sona reverse chime.wav --mode synth -o chime.sona                                   # fast compact single-archetype patch (<1s)
-sona compare chime.wav candidate.wav --png diff.png                                 # overall + Bark psychoacoustic perceptual match + tuning hints
+sona inspect hit.wav --from 0ms --to 150ms --verify "pass,clip=0,no_clicks,lufs=-16..-12" --png zoom.png
+sona compare chime.wav candidate.wav --from 0ms --to 500ms --png diff.png           # perceptual match + lag_ms + worst_cells + signed residual PNG
 ```
 
-- **`--mode smart` (new in `v0.7.0`)**: multi-layer psychoacoustic decompiler (3-res STFT + Bark masking + onset flux + CMA-ES + pruning). Emits **10–14 readable lines** with 4 live `param` knobs (`tune`, `bright`, `length`, `weight`) and **zero `partials()` dumps**. Use `--effort 0.1` for fast ~3–8 s runs or `--effort 1.0` for benchmark quality.
+- **`--mode ddsp` (new in `v0.8.0`)**: zero-dep pure-Rust **Differentiable DSP** (`src/ddsp/`) with mixed-mode reverse/forward autodiff across all 28 generators, analytical inverse-FFT Bark-scale psychoacoustic gradients, reverse-time reverb/delay adjoints, and Wasserstein-1 optimal transport for pitch local minima (**19× faster single-recipe tuning** vs CMA-ES, scales to 128 params). Also ships a single-threaded **`<200ms` WASM DDSP distiller** live in the browser Studio!
+- **`--mode smart`**: multi-layer psychoacoustic decompiler (3-res STFT + Bark masking + onset flux + CMA-ES + pruning). Emits **10–14 readable lines** with 4 live `param` knobs (`tune`, `bright`, `length`, `weight`) and **zero `partials()` dumps**. Use `--effort 0.1` for fast ~3–8 s runs or `--effort 1.0` for benchmark quality.
+- **Agent-Vision Telemetry (new in `v0.8.0`)**: full-file spectral coverage (`coverage_sec`), real `hf_diff_max`/`hf_diff_p99`, timestamped `events[]` (`clip_span`, `click`, `onset`) overlaid as PNG badges, frame-exact `--from`/`--to` zoom lens with adaptive FFT size, localized `compare` (`lag_ms`, `worst_cells[]`, signed residual heatmap PNG), and deterministic `--verify` assertions.
 - **Works best on** short designed sounds (`<=2.5s` for `smart`, `<=12s` for `hifi`/`synth`): clicks, chimes, UI sounds, zaps, whooshes, synth hits, tonal notes.
 - **Works poorly on** speech, full songs, dense rooms, and long clips.
 - **Rights still apply.** Reversing someone else's recording does not make it yours.
@@ -213,7 +217,7 @@ mix(kick_4bar, acid)
   |> limit(-1.5dB)
 ```
 
-### Built-in DSP Inventory (`v0.7.0`)
+### Built-in DSP Inventory (`v0.8.0`)
 
 | Category | Primitives |
 |---|---|

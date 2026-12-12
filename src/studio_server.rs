@@ -239,10 +239,14 @@ fn handle_api_render(stream: &mut TcpStream, body: &[u8]) -> Result<(), String> 
 }
 
 fn handle_api_reverse(stream: &mut TcpStream, body: &[u8], query: &str) -> Result<(), String> {
-    let mode = if query.contains("mode=synth") {
-        ReverseMode::Synth
+    let (mode, effort) = if query.contains("mode=ddsp") {
+        (ReverseMode::Ddsp, 0.08)
+    } else if query.contains("mode=smart") {
+        (ReverseMode::Smart, 0.15)
+    } else if query.contains("mode=synth") {
+        (ReverseMode::Synth, 0.25)
     } else {
-        ReverseMode::HiFi
+        (ReverseMode::HiFi, 0.25)
     };
     let reference = match wav::decode_wav(body) {
         Ok(b) => b,
@@ -262,7 +266,7 @@ fn handle_api_reverse(stream: &mut TcpStream, body: &[u8], query: &str) -> Resul
         &ReverseOptions {
             mode,
             max_iters: 48,
-            effort: 0.25,
+            effort,
             label: "studio-upload.wav".to_string(),
         },
     ) {
