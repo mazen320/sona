@@ -15,10 +15,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-and-deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -27,12 +24,20 @@ jobs:
           targets: wasm32-unknown-unknown
       - name: Build sona.wasm
         run: |
-          cargo build -p sona-wasm --target wasm32-unknown-unknown --release
+          cargo build -p sona-wasm --target wasm32-unknown-unknown --release --locked
           cp target/wasm32-unknown-unknown/release/sona_wasm.wasm web/sona.wasm
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
           path: web
+
+  deploy:
+    needs: build
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
