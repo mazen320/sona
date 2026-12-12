@@ -1,1342 +1,166 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>sona — Zero-Install WebAssembly Audio Studio</title>
-<meta name="description" content="Pure-Rust procedural audio, SFX & music synthesis engine running 100% client-side in WebAssembly." />
-<style>
-  :root {
-    --bg: #080a0f;
-    --panel: #0e1118;
-    --panel-2: #141824;
-    --border: #1f2637;
-    --border-hi: #303b54;
-    --text: #e6edf7;
-    --muted: #8291ab;
-    --dim: #546179;
-    --mint: #38e0c4;
-    --mint-dim: rgba(56, 224, 196, 0.14);
-    --violet: #a86cff;
-    --amber: #f5b642;
-    --red: #ff5c77;
-    --mono: "JetBrains Mono", "Cascadia Code", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-  }
-
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body { height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 13px; overflow: hidden; }
-
-  .app { display: grid; grid-template-rows: auto minmax(0, 1fr); height: 100vh; height: 100dvh; }
-
-  .topbar {
-    display: flex; align-items: center; justify-content: space-between;
-    flex-wrap: wrap; min-height: 52px; padding: 8px 16px; background: var(--panel); border-bottom: 1px solid var(--border); gap: 12px;
-  }
-  .brand { display: flex; align-items: center; gap: 10px; }
-  .brand-mark {
-    width: 10px; height: 22px; background: var(--mint); border-radius: 2px;
-    box-shadow: 0 0 14px rgba(56, 224, 196, 0.45);
-  }
-  .brand-name { font-family: var(--mono); font-weight: 700; font-size: 16px; letter-spacing: 0.12em; }
-  .brand-tag {
-    font-family: var(--mono); font-size: 10px; color: var(--mint);
-    padding: 2px 8px; border: 1px solid rgba(56, 224, 196, 0.35);
-    background: var(--mint-dim); border-radius: 99px;
-  }
-
-  .transport, .transport-main, .transport-more { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .control-group {
-    display: flex; align-items: center; gap: 6px; padding: 4px 8px;
-    background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
-    font-family: var(--mono); font-size: 11px; color: var(--muted);
-  }
-  .control-group select, .control-group input {
-    background: transparent; border: none; color: var(--text);
-    font-family: var(--mono); font-size: 11px; outline: none;
-  }
-  .control-group input[type="number"] { width: 56px; }
-  .control-group select option { background: var(--panel-2); color: var(--text); }
-
-  button {
-    font-family: var(--mono); font-size: 11px; font-weight: 600;
-    cursor: pointer; border-radius: 6px; border: 1px solid var(--border-hi);
-    background: var(--panel-2); color: var(--text); padding: 7px 10px;
-    transition: all 0.12s ease; display: inline-flex; align-items: center; gap: 6px;
-  }
-  button:hover { border-color: var(--mint); color: #fff; }
-  button:active { transform: translateY(1px); }
-  button.primary {
-    background: var(--mint); color: #051614; border-color: var(--mint);
-    box-shadow: 0 0 18px rgba(56, 224, 196, 0.25);
-  }
-  button.primary:hover { background: #5cf0d7; border-color: #5cf0d7; color: #041210; }
-  button.active-toggle { background: var(--mint-dim); border-color: var(--mint); color: var(--mint); }
-  button.icon-btn { padding: 4px 7px; font-size: 11px; }
-
-  .main { display: grid; grid-template-columns: 248px minmax(0, 1fr) 480px; min-height: 0; }
-
-  .sidebar {
-    background: var(--panel); border-right: 1px solid var(--border);
-    display: flex; flex-direction: column; min-height: 0;
-  }
-  .sidebar-head { padding: 12px 12px 8px; border-bottom: 1px solid var(--border); }
-  .section-label {
-    font-family: var(--mono); font-size: 10px; font-weight: 700; letter-spacing: 0.1em;
-    color: var(--dim); text-transform: uppercase; margin-bottom: 8px;
-  }
-  .cat-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
-  .cat-tab {
-    padding: 3px 7px; font-size: 10px; border-radius: 4px; border: 1px solid var(--border);
-    background: transparent; color: var(--muted);
-  }
-  .cat-tab.active { background: var(--mint-dim); border-color: var(--mint); color: var(--mint); }
-
-  .preset-list { overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 4px; flex: 1; }
-  .preset-item {
-    text-align: left; padding: 9px 10px; border-radius: 6px;
-    border: 1px solid transparent; background: transparent; color: var(--text);
-    display: flex; flex-direction: column; gap: 3px; width: 100%;
-  }
-  .preset-item:hover { background: var(--panel-2); border-color: var(--border); }
-  .preset-item.active { background: rgba(56, 224, 196, 0.08); border-color: rgba(56, 224, 196, 0.45); }
-  .preset-top { display: flex; justify-content: space-between; align-items: center; width: 100%; }
-  .preset-name { font-family: var(--mono); font-size: 12px; font-weight: 600; color: var(--text); }
-  .preset-item.active .preset-name { color: var(--mint); }
-  .preset-cat {
-    font-family: var(--mono); font-size: 9px; text-transform: uppercase;
-    padding: 1px 5px; border-radius: 3px; background: var(--bg); color: var(--muted);
-    border: 1px solid var(--border);
-  }
-  .preset-desc { font-family: var(--sans); font-size: 11px; color: var(--muted); font-weight: 400; line-height: 1.35; }
-
-  .editor-pane { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--border); }
-  .pane-bar {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--border);
-    gap: 8px; flex-wrap: wrap;
-  }
-  .patch-title { font-family: var(--mono); font-size: 12px; color: var(--text); font-weight: 600; }
-  .snippets { display: flex; gap: 4px; flex-wrap: wrap; }
-  .chip {
-    font-family: var(--mono); font-size: 10px; padding: 3px 7px;
-    border-radius: 4px; border: 1px solid var(--border); background: var(--bg); color: var(--muted);
-  }
-  .chip:hover { border-color: var(--mint); color: var(--mint); }
-
-  .editor-wrap { position: relative; flex: 1; display: grid; grid-template-columns: 44px 1fr; min-height: 0; background: #0a0c12; }
-  .gutter {
-    padding: 14px 8px 14px 0; text-align: right; font-family: var(--mono); font-size: 12.5px;
-    line-height: 1.6; color: var(--dim); background: #090b10; border-right: 1px solid var(--border);
-    user-select: none; overflow: hidden; white-space: pre;
-  }
-  #code-editor {
-    width: 100%; height: 100%; resize: none; border: none; outline: none;
-    background: transparent; color: #dbe7f7; font-family: var(--mono); font-size: 12.5px;
-    line-height: 1.6; padding: 14px 16px; tab-size: 2; white-space: pre; overflow: auto;
-  }
-
-  .status-bar {
-    padding: 8px 14px; font-family: var(--mono); font-size: 11px;
-    background: var(--panel); border-top: 1px solid var(--border);
-    display: flex; justify-content: space-between; align-items: center; gap: 10px;
-  }
-  .status-ok { color: var(--mint); }
-  .status-err { color: var(--red); }
-
-  .cockpit { display: flex; flex-direction: column; min-height: 0; background: var(--bg); overflow-y: auto; }
-  .cockpit-tabs {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--border);
-  }
-  .tab-group { display: flex; gap: 4px; }
-  .tab-btn { padding: 5px 9px; font-size: 10.5px; background: transparent; border-color: transparent; color: var(--muted); }
-  .tab-btn.active { background: var(--panel-2); border-color: var(--border-hi); color: var(--text); }
-
-  .qa-badge {
-    font-family: var(--mono); font-size: 10px; font-weight: 700; padding: 3px 8px;
-    border-radius: 4px; letter-spacing: 0.08em;
-  }
-  .qa-pass { background: rgba(56, 224, 196, 0.14); color: var(--mint); border: 1px solid rgba(56, 224, 196, 0.4); }
-  .qa-warn { background: rgba(245, 182, 66, 0.14); color: var(--amber); border: 1px solid rgba(245, 182, 66, 0.4); }
-  .qa-fail { background: rgba(255, 92, 119, 0.14); color: var(--red); border: 1px solid rgba(255, 92, 119, 0.4); }
-
-  .cockpit-body { padding: 12px; display: flex; flex-direction: column; gap: 12px; }
-
-  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
-  .card-title {
-    display: flex; justify-content: space-between; align-items: center;
-    font-family: var(--mono); font-size: 10px; letter-spacing: 0.09em;
-    color: var(--muted); text-transform: uppercase; margin-bottom: 8px;
-  }
-
-  canvas { width: 100%; display: block; border-radius: 5px; background: #07090e; border: 1px solid #181e2c; }
-  #wave-canvas { height: 128px; cursor: pointer; }
-  #fft-canvas { height: 112px; }
-  #proof-img { width: 100%; border-radius: 6px; border: 1px solid var(--border-hi); display: block; }
-
-  .metrics-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
-  .metric { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px 9px; }
-  .metric-k { font-family: var(--mono); font-size: 9.5px; color: var(--dim); text-transform: uppercase; letter-spacing: 0.06em; }
-  .metric-v { font-family: var(--mono); font-size: 14px; font-weight: 700; color: var(--text); margin-top: 2px; font-variant-numeric: tabular-nums; }
-  .metric-v.accent { color: var(--mint); }
-  .metric-v.bad { color: var(--red); }
-
-  .bands { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; align-items: end; height: 84px; padding-top: 8px; }
-  .band { display: flex; flex-direction: column; align-items: center; gap: 4px; height: 100%; justify-content: flex-end; }
-  .band-bar-wrap { width: 100%; height: 54px; background: var(--bg); border: 1px solid var(--border); border-radius: 3px; display: flex; align-items: flex-end; overflow: hidden; }
-  .band-bar { width: 100%; background: linear-gradient(180deg, var(--mint), #1a6d68); transition: height 0.25s ease; }
-  .band-lbl { font-family: var(--mono); font-size: 9px; color: var(--dim); }
-  .band-db { font-family: var(--mono); font-size: 9px; color: var(--muted); font-variant-numeric: tabular-nums; }
-
-  .qa-notes { display: flex; flex-direction: column; gap: 4px; }
-  .qa-note {
-    font-family: var(--mono); font-size: 11px; line-height: 1.45;
-    padding: 7px 9px; border-radius: 5px; background: var(--bg); border-left: 3px solid var(--mint);
-    color: var(--text);
-  }
-  .hidden { display: none !important; }
-  .edited-tag { font-family: var(--mono); font-size: 10px; font-weight: 600; color: var(--amber); margin-left: 8px; }
-  .draft-bar {
-    display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 7px 14px;
-    background: rgba(245, 182, 66, 0.1); border-bottom: 1px solid rgba(245, 182, 66, 0.35);
-    font-family: var(--mono); font-size: 11px; color: var(--amber);
-  }
-  .draft-bar select {
-    min-width: 0; max-width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border-hi);
-    border-radius: 5px; padding: 5px 6px; font-family: var(--mono); font-size: 11px;
-  }
-  .draft-bar button { padding: 5px 9px; }
-  .ab-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .ab-note { font-family: var(--mono); font-size: 10px; color: var(--muted); }
-
-  /* ADHD-friendly decluttered controls */
-  .main { grid-template-columns: 236px minmax(0, 1fr) 430px; }
-  .more-menu { position: relative; }
-  .more-menu summary {
-    list-style: none; cursor: pointer; font-family: var(--mono); font-size: 11px; font-weight: 600;
-    padding: 7px 10px; border-radius: 6px; border: 1px solid var(--border-hi);
-    background: var(--panel-2); color: var(--text); user-select: none;
-  }
-  .more-menu summary::-webkit-details-marker { display: none; }
-  .more-menu[open] summary, .more-menu summary:hover { border-color: var(--mint); color: #fff; }
-  .more-pop {
-    position: absolute; right: 0; top: calc(100% + 6px); z-index: 80; width: 268px;
-    background: var(--panel); border: 1px solid var(--border-hi); border-radius: 10px;
-    padding: 12px; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
-    display: flex; flex-direction: column; gap: 10px;
-  }
-  .more-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .more-label { font-family: var(--mono); font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
-  .more-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-  .more-actions button, .more-actions a { justify-content: center; text-align: center; }
-  .search-input {
-    width: 100%; padding: 7px 9px; margin-bottom: 8px; border-radius: 6px;
-    border: 1px solid var(--border); background: var(--bg); color: var(--text);
-    font-family: var(--sans); font-size: 12px; outline: none;
-  }
-  .search-input:focus { border-color: var(--mint); }
-  .fx-select {
-    font-family: var(--mono); font-size: 11px; padding: 5px 9px; border-radius: 6px;
-    border: 1px solid var(--border-hi); background: var(--bg); color: var(--mint); outline: none; cursor: pointer;
-  }
-  .fx-select option { background: var(--panel-2); color: var(--text); }
-  .quick-summary {
-    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-    padding: 10px 12px; border-radius: 8px; background: var(--panel); border: 1px solid var(--border);
-    font-family: var(--mono); font-size: 11px; color: var(--muted);
-  }
-  .quick-summary strong { color: var(--text); }
-  .lab-link {
-    font-family: var(--mono); font-size: 11px; font-weight: 600; text-decoration: none;
-    border-radius: 6px; border: 1px solid rgba(56, 224, 196, 0.35);
-    background: var(--mint-dim); color: var(--mint); padding: 7px 10px;
-  }
-  .lab-link:hover { border-color: var(--mint); color: #fff; }
-
-  @media (max-width: 1180px) { .main { grid-template-columns: 200px minmax(0, 1fr) 360px; } }
-
-  /* Narrow viewports: one scrolling column, transport pinned to the bottom edge */
-  @media (max-width: 900px) {
-    html, body { height: auto; overflow: visible; overflow-x: clip; }
-    body { padding-bottom: calc(64px + env(safe-area-inset-bottom)); }
-    .app { display: block; height: auto; }
-    .topbar { flex-direction: column; align-items: stretch; padding: 10px 12px; }
-    .transport-main {
-      position: fixed; left: 0; right: 0; bottom: 0; z-index: 50; flex-wrap: nowrap; gap: 6px;
-      padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
-      background: var(--panel); border-top: 1px solid var(--border-hi);
-    }
-    .transport-main .primary { flex: 1 1 auto; justify-content: center; white-space: nowrap; }
-    .transport-main .vol-label { display: none; }
-    .transport-main #vol-slider { width: 56px !important; }
-    button, .control-group { min-height: 40px; }
-    .control-group button.icon-btn { min-height: 30px; }
-    .main { display: flex; flex-direction: column; }
-    .sidebar, .editor-pane { border-right: none; border-bottom: 1px solid var(--border); }
-    .preset-list { flex-direction: row; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; }
-    .preset-item { flex: 0 0 210px; justify-content: flex-start; align-items: flex-start; border-color: var(--border); }
-    .snippets { flex-wrap: nowrap; overflow-x: auto; width: 100%; padding-bottom: 2px; }
-    .chip { flex: 0 0 auto; }
-    .editor-wrap { flex: none; height: 46vh; min-height: 260px; }
-    .status-bar { flex-wrap: wrap; }
-    #status-msg { overflow-wrap: anywhere; min-width: 0; }
-    .cockpit { overflow: visible; }
-    .card-title { gap: 8px; }
-  }
-  /* iOS Safari zooms the page when a focused field is smaller than 16px */
-  @media (max-width: 900px) and (pointer: coarse) {
-    #code-editor, .gutter, .control-group input[type="number"], .control-group select, .draft-bar select { font-size: 16px; }
-  }
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SONA — Sound effects as code</title>
+  <meta name="description" content="Build sound effects for games and apps. Pick a sound, tweak it, then take the WAV or editable code. Runs locally in your browser.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M4 13v6M10 7v18M16 3v26M22 10v12M28 14v4' stroke='%2352ebc3' stroke-width='4' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./studio.css">
 </head>
 <body>
-<div class="app">
-  <header class="topbar">
-    <div class="brand">
-      <div class="brand-mark"></div>
-      <div class="brand-name">SONA</div>
-      <span class="brand-tag" id="wasm-badge">LOADING...</span>
-    </div>
-    <div class="transport">
-      <div class="transport-main">
-        <button class="primary" id="btn-render" title="Ctrl+Enter">▶ PLAY</button>
-        <button id="btn-stop" title="Stop">■</button>
-        <button id="btn-loop" title="Loop playback">↻</button>
-        <div class="control-group" title="Playback volume (0% mutes)">
-          <span class="vol-label">VOL</span>
-          <input id="vol-slider" type="range" min="0" max="100" value="50" aria-label="Volume" style="width:64px;accent-color:var(--mint)" />
-          <span id="vol-readout" style="min-width:28px;color:var(--mint)">50%</span>
-        </div>
-      </div>
-      <div class="transport-more">
-        <button id="btn-reverse" title="Drop or pick a WAV file to turn it into editable .sona code">WAV → CODE</button>
-        <input id="wav-file-input" type="file" accept=".wav,audio/wav" class="hidden" />
-        <a href="./physics.html" class="lab-link">PHYSICS LAB</a>
-        <details class="more-menu" id="more-menu">
-          <summary>MORE ▾</summary>
-          <div class="more-pop">
-            <div class="more-actions">
-              <button id="btn-dl-wav">Download WAV</button>
-              <button id="btn-dl-png">Proof PNG</button>
-              <button id="btn-share" title="Copy URL with this patch embedded">Share Link</button>
-              <a href="./demo.html" class="lab-link" style="border-color:rgba(168,108,255,0.45);background:rgba(168,108,255,0.14);color:#d0adff;">Arcade Demo</a>
-            </div>
-            <div class="more-row">
-              <span class="more-label">WAV Mode</span>
-              <div class="control-group">
-                <select id="reverse-mode" aria-label="Reverse mode">
-                  <option value="auto" selected>AUTO (BEST)</option>
-                  <option value="ddsp">FAST (&lt;200ms)</option>
-                  <option value="bank">VOICE / FOLEY</option>
-                  <option value="hifi">HI-FI SMS</option>
-                  <option value="synth">SYNTH PATCH</option>
-                </select>
-              </div>
-            </div>
-            <div class="more-row">
-              <span class="more-label">Sample Rate</span>
-              <div class="control-group">
-                <select id="sample-rate" aria-label="Sample rate">
-                  <option value="44100" selected>44.1 kHz</option>
-                  <option value="48000">48.0 kHz</option>
-                  <option value="22050">22.05 kHz</option>
-                </select>
-              </div>
-            </div>
-            <div class="more-row">
-              <span class="more-label">Seed</span>
-              <div class="control-group">
-                <input id="seed-input" type="number" value="42" min="0" aria-label="Seed" />
-                <button class="icon-btn" id="btn-rand-seed" title="Randomize Seed">RNG</button>
-              </div>
-            </div>
-          </div>
+  <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+    <symbol id="logo" viewBox="0 0 32 32"><path d="M2 13v6M9 7v18M16 3v26M23 10v12M30 14v4" stroke-width="4"/></symbol>
+    <symbol id="volume" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3zM16 8a6 6 0 0 1 0 8M19 5a10 10 0 0 1 0 14"/></symbol>
+    <symbol id="chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="code" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5M17 7l5 5-5 5M14 4l-4 16"/></symbol>
+    <symbol id="upload" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M3 14v5q0 2 2 2h14q2 0 2-2v-5"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="M6 4.8q0-2 1.8-.9l12 7.1q1.6 1 0 2l-12 7.1q-1.8 1-1.8-.9Z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="loop" viewBox="0 0 24 24"><path d="m16 2 3 3-3 3M4 12v-2a5 5 0 0 1 5-5h10M8 22l-3-3 3-3m12-4v2a5 5 0 0 1-5 5H5"/></symbol>
+    <symbol id="dice" viewBox="0 0 24 24"><path d="m4 5 13-3q2 0 2 2l3 13q0 2-2 2L7 22q-2 0-2-2L2 7q0-2 2-2Z"/><path d="M7 9h.1m2 8h.1m3-5h.1m3-5h.1m2 8h.1" stroke-width="2.8"/></symbol>
+    <symbol id="reset" viewBox="0 0 24 24"><path d="M3 5v6h6M3 11a9 9 0 1 1 2 7"/></symbol>
+    <symbol id="pitch" viewBox="0 0 24 24"><path d="M9 17V6l11-2v11M9 10l11-2"/><ellipse cx="6" cy="18" rx="3" ry="2.5"/><ellipse cx="17" cy="16" rx="3" ry="2.5"/></symbol>
+    <symbol id="length" viewBox="0 0 24 24"><path d="M3 5v14M21 5v14M6 12h12m-9-3-3 3 3 3m6-6 3 3-3 3"/></symbol>
+    <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+    <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v13m-5-5 5 5 5-5M3 15v4q0 2 2 2h14q2 0 2-2v-4"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5q0-2-2-2H5q-2 0-2 2v8q0 2 2 2"/></symbol>
+    <symbol id="spark" viewBox="0 0 24 24"><path d="M10 4q1 9 8 10-7 1-8 8-1-7-8-8 7-1 8-10ZM19 2v6m-3-3h6"/></symbol>
+    <symbol id="link" viewBox="0 0 24 24"><path d="m10 7 3-3a5 5 0 0 1 7 7l-3 3m-3 3-3 3a5 5 0 0 1-7-7l3-3M8 16l8-8"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10" stroke-width="3"/></symbol>
+  </svg>
+  <header>
+    <div class="page topbar">
+      <div class="brand"><svg><use href="#logo"/></svg>SONA</div>
+      <span class="tagline">Sound effects as code</span>
+      <nav aria-label="Studio tools">
+        <details id="demos">
+          <summary>Demos <svg><use href="#chevron"/></svg></summary>
+          <div><a href="./physics.html">Physics Lab</a><a href="./demo.html">Arcade Demo</a></div>
         </details>
-      </div>
+        <button id="advanced-toggle" aria-expanded="false" aria-controls="advanced"><svg><use href="#code"/></svg>Advanced / Code</button>
+        <label class="volume"><svg><use href="#volume"/></svg><input id="vol-slider" type="range" min="0" max="100" value="50" aria-label="Volume"></label>
+      </nav>
     </div>
   </header>
-
-  <div class="main">
-    <aside class="sidebar">
-      <div class="sidebar-head">
-        <div class="section-label" id="preset-count-label">Sounds</div>
-        <input id="preset-search" class="search-input" type="search" placeholder="Search sounds..." aria-label="Search sounds" />
-        <div class="cat-tabs" id="cat-tabs">
-          <button class="cat-tab active" data-cat="all">ALL</button>
-          <button class="cat-tab" data-cat="ui">UI</button>
-          <button class="cat-tab" data-cat="sfx">SFX</button>
-          <button class="cat-tab" data-cat="game">GAME</button>
-          <button class="cat-tab" data-cat="music">MUSIC</button>
-          <button class="cat-tab" data-cat="ambient">AMBIENT</button>
+  <main class="page">
+    <section id="picker" aria-label="Pick a sound">
+      <h1><span class="step">1</span>What do you need a sound for?</h1>
+      <div class="browse">
+        <div class="segmented" role="group" aria-label="Sound category">
+          <button data-cat="ui" aria-pressed="true">UI</button>
+          <button data-cat="game" aria-pressed="false">Game</button>
+          <button data-cat="more" aria-pressed="false">SFX &amp; More</button>
+        </div>
+        <input id="preset-search" type="search" placeholder="Search all sounds…" aria-label="Search all sounds" hidden>
+        <button class="dropzone" id="btn-reverse"><svg><use href="#upload"/></svg>Or drop a WAV <span>→ turn into editable sound</span></button>
+      </div>
+      <div id="preset-list" aria-label="Sound pads" aria-live="polite">Loading sounds…</div>
+    </section>
+    <section id="advanced" hidden aria-label="Advanced / Code">
+      <div class="toolbar">
+        <h1>Advanced / Code</h1>
+        <select id="preset-select" aria-label="Choose sound"></select>
+        <label>Sample rate <select id="sample-rate"><option value="44100">44.1 kHz</option><option value="48000">48 kHz</option><option value="22050">22.05 kHz</option></select></label>
+        <label>Seed <input type="number" min="0" max="4294967295" id="seed-input" value="1337"></label>
+        <label>WAV mode <select id="reverse-mode"><option value="auto">AUTO</option><option value="ddsp">FAST DDSP</option><option value="bank">VOICE/FOLEY</option><option value="hifi">HI-FI SMS</option><option value="synth">SYNTH</option></select></label>
+        <button id="open-wav"><svg><use href="#upload"/></svg>Open WAV</button>
+      </div>
+      <div class="workspace">
+        <div class="editor panel">
+          <div class="bar">
+            <strong id="active-title"></strong><small id="edited-tag" hidden>Autosaved</small>
+            <select id="fx-select" aria-label="Add effect">
+              <option value="">+ Add Effect…</option>
+              <option value="|> reverb(room=0.55, damp=0.4, mix=0.3)">Reverb (Space)</option>
+              <option value="|> delay(time=180ms, feedback=0.35, mix=0.28, pingpong=true)">Delay (Echo)</option>
+              <option value="|> eq(low=2dB, mid=-2dB, high=2.5dB)">3-Band EQ</option>
+              <option value="|> lpf(cutoff=ramp(200Hz, 5200Hz), q=2.0)">Filter Sweep</option>
+              <option value="|> ladder(cutoff=lfo(2Hz, 220Hz, 2800Hz), res=0.55)">LFO Wobble Filter</option>
+              <option value="|> compress(threshold=-14dB, ratio=4, makeup=2dB)">Compressor (Punch)</option>
+              <option value="|> transient(attack=1.0, sustain=0.0)">Transient Shaper</option>
+              <option value="|> formant(&quot;growl&quot;, mix=0.8, shift=1.0)">Vowel / Formant</option>
+              <option value="|> comb(280Hz, feedback=0.75, damp=0.35, mix=0.55)">Metallic Comb</option>
+              <option value="|> sidechain(repeat(8, 1b, kick()), threshold=-18dB, ratio=6, release=120ms)">Sidechain Pump</option>
+              <option value="|> seamless(crossfade=200ms)">Seamless Loop</option>
+            </select>
+          </div>
+          <div class="editor-wrap">
+            <pre id="gutter" aria-hidden="true"></pre>
+            <textarea id="code-editor" aria-label="Editable .sona code" spellcheck="false" wrap="off" autocomplete="off" autocapitalize="off"></textarea>
+          </div>
+          <div class="bar"><span id="render-stats"></span><button id="btn-render" title="Ctrl+Enter"><svg><use href="#play"/></svg>Render &amp; play</button></div>
+        </div>
+        <div class="inspector panel">
+          <div class="views" role="group" aria-label="Inspect sound">
+            <button data-view="judge" aria-pressed="true">Judge &amp; A/B</button>
+            <button data-view="proof" aria-pressed="false">Spectrogram</button>
+            <button data-view="details" aria-pressed="false">FFT &amp; levels</button>
+          </div>
+          <section id="judge" aria-label="Judge and blind A/B"></section>
+          <section id="proof" hidden>
+            <img id="proof-img" alt="Spectrogram and waveform proof">
+            <button id="btn-dl-png"><svg><use href="#download"/></svg>Proof PNG</button>
+          </section>
+          <section id="details" hidden>
+            <div class="analyzers">
+              <div>Live FFT<canvas id="fft-canvas" width="440" height="180"></canvas></div>
+              <div>6-band balance · dB<div id="band-meters"></div></div>
+            </div>
+            <div id="metrics"></div><div id="qa-notes"></div>
+          </section>
         </div>
       </div>
-      <div class="preset-list" id="preset-list"></div>
-    </aside>
-
-    <section class="editor-pane">
-      <div class="pane-bar">
-        <span><span class="patch-title" id="active-title">ui-confirm.sona</span><span class="edited-tag hidden" id="edited-tag" title="Autosaved in this browser">EDITED</span></span>
-        <select id="fx-select" class="fx-select" aria-label="Add effect">
-          <option value="" selected>+ Add Effect...</option>
-          <option value="|> reverb(room=0.55, damp=0.4, mix=0.3)">Reverb (Space)</option>
-          <option value="|> delay(time=180ms, feedback=0.35, mix=0.28, pingpong=true)">Delay (Echo)</option>
-          <option value="|> eq(low=2dB, mid=-2dB, high=2.5dB)">3-Band EQ</option>
-          <option value="|> lpf(cutoff=ramp(200Hz, 5200Hz), q=2.0)">Filter Sweep</option>
-          <option value="|> ladder(cutoff=lfo(2Hz, 220Hz, 2800Hz), res=0.55)">LFO Wobble Filter</option>
-          <option value="|> compress(threshold=-14dB, ratio=4, makeup=2dB)">Compressor (Punch)</option>
-          <option value="|> transient(attack=1.0, sustain=0.0)">Transient Shaper</option>
-          <option value="|> formant(&quot;growl&quot;, mix=0.8, shift=1.0)">Vowel / Formant</option>
-          <option value="|> comb(280Hz, feedback=0.75, damp=0.35, mix=0.55)">Metallic Comb</option>
-          <option value="|> sidechain(repeat(8, 1b, kick()), threshold=-18dB, ratio=6, release=120ms)">Sidechain Pump</option>
-          <option value="|> seamless(crossfade=200ms)">Seamless Loop</option>
-        </select>
-      </div>
-      <div id="macro-rack" class="hidden" style="display:flex;flex-wrap:wrap;gap:10px;padding:8px 14px;background:var(--panel-2);border-bottom:1px solid var(--border);align-items:center;"></div>
-      <div class="draft-bar hidden" id="draft-bar">
-        <span>Unsaved edits kept:</span>
-        <select id="draft-select" aria-label="Unsaved draft to restore"></select>
-        <button id="btn-draft-restore">RESTORE</button>
-        <button id="btn-draft-discard">DISCARD</button>
-      </div>
-      <div class="editor-wrap">
-        <div class="gutter" id="gutter">1</div>
-        <textarea id="code-editor" spellcheck="false"></textarea>
-      </div>
-      <div class="status-bar">
-        <span id="status-msg" class="status-ok">Loading engine...</span>
-        <span id="render-stats" style="color:var(--muted)">—</span>
+      <div id="draft-bar" hidden>
+        Saved drafts <select id="draft-select" aria-label="Saved drafts"></select>
+        <button id="btn-draft-restore">Restore</button><button id="btn-draft-discard">Discard</button>
       </div>
     </section>
-
-    <aside class="cockpit">
-      <div class="cockpit-tabs">
-        <div class="tab-group">
-          <button class="tab-btn active" data-view="live">PLAY</button>
-          <button class="tab-btn" data-view="judge">JUDGE &amp; A/B</button>
-          <button class="tab-btn" data-view="details">DETAILS</button>
-        </div>
-        <span id="qa-badge" class="qa-badge qa-pass">QA PASS</span>
+    <input id="wav-file-input" type="file" accept=".wav,audio/wav" hidden>
+    <div id="status-msg" role="status"></div>
+    <section id="tweak" aria-label="Tweak sound">
+      <div class="heading">
+        <h2><span class="step">2</span>Make it yours</h2>
+        <button id="btn-reset" class="quiet" title="Reset the three sliders"><svg><use href="#reset"/></svg>Reset</button>
+        <button id="btn-rand-seed"><svg><use href="#dice"/></svg>Variation</button>
       </div>
-
-      <div class="cockpit-body">
-        <div class="card ab-bar hidden" id="ab-bar">
-          <button id="btn-ab-original" aria-pressed="false" title="Play the WAV you dropped in">A: ORIGINAL</button>
-          <button id="btn-ab-reversed" aria-pressed="true" title="Play the .sona code in the editor">B: REVERSED</button>
-          <span class="ab-note">Compare original WAV vs generated code.</span>
-        </div>
-
-        <div id="view-live" style="display:flex;flex-direction:column;gap:12px;">
-          <div class="card">
-            <div class="card-title">
-              <span>WAVEFORM (CLICK TO PLAY)</span>
-              <span id="time-readout" style="color:var(--mint)">0.00s / 0.00s</span>
-            </div>
-            <canvas id="wave-canvas" width="900" height="256"></canvas>
+      <div class="panel mixer">
+        <div class="preview">
+          <div class="track">
+            <strong id="track-title"></strong>
+            <span id="qa-badge" hidden><svg><use href="#check"/></svg><span></span></span>
+            <button id="btn-edit" class="quiet"><svg><use href="#code"/></svg>Edit Code</button>
           </div>
-
-          <div class="quick-summary" id="quick-summary">
-            <span>Loudness: <strong id="q-lufs">—</strong></span>
-            <span>Peak: <strong id="q-peak">—</strong></span>
-            <span>Clips: <strong id="q-clip" style="color:var(--mint)">0</strong></span>
+          <div class="scope">
+            <button id="btn-play" aria-label="Play" title="Play / stop (Space)"><svg><use href="#play"/></svg></button>
+            <button id="waveform" aria-label="Replay waveform" title="Click to replay"><canvas id="wave-canvas"></canvas></button>
           </div>
-
-          <div class="card">
-            <div class="card-title">
-              <span>SPECTROGRAM PROOF</span>
-              <span style="color:var(--dim)">100% LOCAL WASM</span>
-            </div>
-            <img id="proof-img" alt="Acoustic spectrogram and waveform proof" />
+          <div class="transport">
+            <button id="btn-loop" class="quiet" aria-label="Loop playback" aria-pressed="false" title="Loop"><svg><use href="#loop"/></svg></button>
+            <div class="segmented" id="ab-bar" hidden><button id="btn-ab-original" aria-pressed="false">A · Original</button><button id="btn-ab-reversed" aria-pressed="true">B · Generated</button></div>
+            <span id="time-readout"></span>
           </div>
         </div>
-
-        <div id="view-judge" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
-          <section class="card" id="judge" aria-label="Judge and blind A/B"></section>
+        <div class="sliders">
+          <label><svg><use href="#pitch"/></svg>Pitch <output for="pitch-slider"></output><input type="range" id="pitch-slider" min="-12" max="12" value="0" aria-label="Pitch"></label>
+          <label><svg><use href="#length"/></svg>Length <output for="length-slider"></output><input type="range" id="length-slider" min="0.5" max="1.5" step="0.01" value="1" aria-label="Length"></label>
+          <label><svg><use href="#sun"/></svg>Brightness <output for="brightness-slider"></output><input type="range" id="brightness-slider" min="-100" max="100" value="0" aria-label="Brightness"></label>
         </div>
-
-        <div id="view-details" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
-          <div class="card">
-            <div class="card-title">
-              <span>LIVE FFT SPECTRUM</span>
-              <span style="color:var(--dim)">REAL-TIME</span>
-            </div>
-            <canvas id="fft-canvas" width="900" height="224"></canvas>
-          </div>
-
-          <div class="metrics-grid">
-            <div class="metric"><div class="metric-k">Integrated</div><div class="metric-v accent" id="m-lufs">—</div></div>
-            <div class="metric"><div class="metric-k">Sample Peak</div><div class="metric-v" id="m-peak">—</div></div>
-            <div class="metric"><div class="metric-k">Centroid</div><div class="metric-v" id="m-cent">—</div></div>
-            <div class="metric"><div class="metric-k">Crest Factor</div><div class="metric-v" id="m-crest">—</div></div>
-            <div class="metric"><div class="metric-k">Stereo Corr</div><div class="metric-v" id="m-corr">—</div></div>
-            <div class="metric"><div class="metric-k">Clipping</div><div class="metric-v" id="m-clip">0</div></div>
-          </div>
-
-          <div class="card">
-            <div class="card-title">
-              <span>6-BAND BALANCE</span>
-              <span style="color:var(--dim)">20 HZ — 20 KHZ</span>
-            </div>
-            <div class="bands" id="band-meters"></div>
-          </div>
-
-          <div class="qa-notes" id="qa-notes"></div>
-        </div>
+        <div id="macro-rack" hidden></div>
       </div>
-    </aside>
-  </div>
-</div>
-
-<script type="module">
-import { loadSona } from './sona-wasm.js';
-import { mountJudge } from './judge.js';
-
-const state = {
-  sona: null,
-  presets: [],
-  activeCat: 'all',
-  activePreset: null,
-  lastResult: null,
-  paramValues: {},
-  loop: false,
-  audioCtx: null,
-  audioBuffer: null,
-  sourceNode: null,
-  gainNode: null,
-  baseline: null,
-  baselineVars: '{}',
-  codeSeed: null,
-  draftId: null,
-  original: null,
-  abSide: 'reversed',
-  renderJob: 0,
-  analyser: null,
-  playing: false,
-  playStartCtxTime: 0,
-  playOffset: 0,
-  rafId: null,
-};
-
-const el = (id) => document.getElementById(id);
-const editor = el('code-editor');
-const gutter = el('gutter');
-const showJudge = mountJudge({
-  state, editor, insertSnippet, stopAudio, volumeFraction, downloadBlob,
-  request: body => state.sona.judge(body),
-});
-
-function updateGutter() {
-  const lines = editor.value.split('\n').length;
-  let s = '';
-  for (let i = 1; i <= lines; i++) s += i + '\n';
-  gutter.textContent = s;
-  gutter.scrollTop = editor.scrollTop;
-}
-editor.addEventListener('input', updateGutter);
-editor.addEventListener('scroll', () => { gutter.scrollTop = editor.scrollTop; });
-editor.addEventListener('keydown', (e) => {
-  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-    e.preventDefault();
-    renderAndPlay(true);
-  }
-});
-
-// ---------------------------------------------------------------------------
-// Shared Studio behavior. Keep this block identical in studio/ and web/index.html.
-// ---------------------------------------------------------------------------
-
-// 0% is a real value (mute), so never fall back with `||` here.
-function volumeFraction() {
-  const pct = Number(el('vol-slider').value);
-  return Number.isFinite(pct) ? Math.max(0, Math.min(100, pct)) / 100 : 0.5;
-}
-
-// The request's seed overrides the script's `seed N`, so the SEED box has to follow the script.
-const ENGINE_DEFAULT_SEED = 1337;
-function seedInCode(code) {
-  const m = code.match(/(?:^|;)[ \t]*seed[ \t]+(\d+)/m);
-  return m ? parseInt(m[1], 10) : null;
-}
-
-function presetText(preset) {
-  return preset.code.replace(/\r\n/g, '\n').trim() + '\n';
-}
-
-/** Replace the editor buffer. Any unsaved edits in the old buffer stay restorable. */
-function loadPatch({ name, code, seed, rate, vars, baseline, baselineVars }) {
-  saveDraftNow();
-  clearAB();
-  state.activePreset = { name };
-  state.paramValues = { ...(vars || {}) };
-  el('params-list')?.removeAttribute('data-sig');
-  el('active-title').textContent = name + '.sona';
-  editor.value = code;
-  editor.scrollTop = 0;
-  editor.scrollLeft = 0;
-  state.codeSeed = seedInCode(editor.value);
-  el('seed-input').value = Number.isInteger(seed) && seed >= 0 ? seed : (state.codeSeed ?? ENGINE_DEFAULT_SEED);
-  if ([...el('sample-rate').options].some(o => o.value === String(rate))) el('sample-rate').value = String(rate);
-  // baseline === null means "exists nowhere else" (e.g. a fresh reverse), so it is always autosaved.
-  state.baseline = baseline === undefined ? editor.value : baseline;
-  state.baselineVars = JSON.stringify(baselineVars || state.paramValues);
-  state.draftId = newDraftId();
-  updateGutter();
-  renderPresetList();
-  saveDraftNow();
-}
-
-// --- Drafts: every edited buffer is autosaved under its own id -------------
-const DRAFTS_KEY = 'sona.drafts.v1';
-const SESSION_KEY = 'sona.session.v1';
-const MAX_DRAFTS = 12;
-let memoryDrafts = []; // used when localStorage is blocked or full
-let draftTimer = null;
-
-function newDraftId() {
-  return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-}
-function readDrafts() {
-  let stored = [];
-  try {
-    const parsed = JSON.parse(localStorage.getItem(DRAFTS_KEY) || '[]');
-    if (Array.isArray(parsed)) stored = parsed.filter(d => d && typeof d.id === 'string' && typeof d.code === 'string');
-  } catch {}
-  const inMemory = new Set(memoryDrafts.map(d => d.id));
-  return [...memoryDrafts, ...stored.filter(d => !inMemory.has(d.id))].sort((a, b) => b.at - a.at);
-}
-function writeDrafts(list) {
-  const kept = list.slice(0, MAX_DRAFTS);
-  try {
-    localStorage.setItem(DRAFTS_KEY, JSON.stringify(kept));
-    memoryDrafts = [];
-  } catch {
-    memoryDrafts = kept;
-  }
-}
-function isEdited() {
-  if (editor.value.trim() === '') return false;
-  return editor.value !== state.baseline || JSON.stringify(state.paramValues) !== state.baselineVars;
-}
-function saveDraftNow() {
-  clearTimeout(draftTimer);
-  if (!state.draftId) return;
-  const edited = isEdited();
-  const all = readDrafts();
-  const mine = all.find(d => d.id === state.draftId);
-  if (edited) {
-    const draft = {
-      id: state.draftId, at: Date.now(), name: state.activePreset?.name || 'custom-patch', code: editor.value,
-      seed: parseInt(el('seed-input').value, 10), rate: el('sample-rate').value, vars: state.paramValues,
-    };
-    const content = (d) => JSON.stringify([d.code, d.seed, d.rate, d.vars]);
-    if (!mine || content(mine) !== content(draft)) writeDrafts([draft, ...all.filter(d => d.id !== draft.id)]);
-  } else if (mine) {
-    writeDrafts(all.filter(d => d.id !== state.draftId));
-  }
-  try {
-    if (edited) sessionStorage.setItem(SESSION_KEY, JSON.stringify({ id: state.draftId, url: location.href }));
-    else sessionStorage.removeItem(SESSION_KEY);
-  } catch {}
-  el('edited-tag').classList.toggle('hidden', !edited);
-  renderDraftBar();
-}
-function noteEdit() {
-  clearTimeout(draftTimer);
-  draftTimer = setTimeout(saveDraftNow, 250);
-}
-function timeAgo(ms) {
-  const min = Math.round((Date.now() - ms) / 60000);
-  if (min < 1) return 'just now';
-  if (min < 60) return `${min} min ago`;
-  return min < 1440 ? `${Math.round(min / 60)} h ago` : `${Math.round(min / 1440)} d ago`;
-}
-function renderDraftBar() {
-  const others = readDrafts().filter(d => d.id !== state.draftId);
-  const select = el('draft-select');
-  const chosen = select.value;
-  const known = new Set([...select.options].map(o => o.value));
-  select.replaceChildren(...others.map(d => new Option(`${d.name} (${timeAgo(d.at)})`, d.id)));
-  // Keep the user's pick, but jump to the newest draft when one was just added.
-  if (others.length && known.has(others[0].id) && others.some(d => d.id === chosen)) select.value = chosen;
-  el('draft-bar').classList.toggle('hidden', others.length === 0);
-}
-function restoreDraft(id) {
-  const d = readDrafts().find(x => x.id === id);
-  if (!d) return false;
-  const origin = state.presets.find(p => p.name === d.name);
-  loadPatch({ ...d, baseline: origin ? presetText(origin) : null, baselineVars: {} });
-  // The buffer now lives under a fresh id, so the old copy can go.
-  if (readDrafts().some(x => x.id === state.draftId)) removeDraft(id);
-  return true;
-}
-function removeDraft(id) {
-  writeDrafts(readDrafts().filter(d => d.id !== id));
-  renderDraftBar();
-}
-/** After a reload of the same URL, return this tab's unsaved buffer instead of the default patch. */
-function resumeSession() {
-  try {
-    const s = JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null');
-    return !!s && s.url === location.href && restoreDraft(s.id);
-  } catch {
-    return false;
-  }
-}
-editor.addEventListener('input', () => {
-  const seed = seedInCode(editor.value);
-  if (seed !== null && seed !== state.codeSeed) el('seed-input').value = seed;
-  state.codeSeed = seed;
-  noteEdit();
-});
-el('seed-input').addEventListener('input', noteEdit);
-window.addEventListener('pagehide', saveDraftNow);
-document.addEventListener('visibilitychange', () => { if (document.hidden) saveDraftNow(); });
-window.addEventListener('storage', (e) => { if (e.key === DRAFTS_KEY) renderDraftBar(); });
-el('btn-draft-restore').onclick = () => {
-  if (restoreDraft(el('draft-select').value)) renderAndPlay(false);
-};
-el('btn-draft-discard').onclick = () => removeDraft(el('draft-select').value);
-
-// --- ORIGINAL vs REVERSED playback -----------------------------------------
-function ensureAudioCtx() {
-  if (!state.audioCtx) state.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-  return state.audioCtx;
-}
-function currentBuffer() {
-  return state.abSide === 'original' && state.original ? state.original.buffer : state.audioBuffer;
-}
-function currentView() {
-  if (state.abSide === 'original' && state.original) return state.original.view;
-  const r = state.lastResult;
-  return r && { l: r.peaks_l, r: r.peaks_r, onsets: r.analysis.onsets_ms || [], durationSec: r.analysis.duration_sec };
-}
-function peaksOf(channel, bins = 300) {
-  const peaks = new Array(bins).fill(0);
-  for (let i = 0; i < channel.length; i++) {
-    const b = Math.floor((i * bins) / channel.length);
-    const v = Math.abs(channel[i]);
-    if (v > peaks[b]) peaks[b] = v;
-  }
-  return peaks;
-}
-async function decodeOriginal(wavBytes) {
-  try {
-    const buffer = await ensureAudioCtx().decodeAudioData(wavBytes.slice().buffer);
-    const left = buffer.getChannelData(0);
-    const right = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : left;
-    return { buffer, view: { l: peaksOf(left), r: peaksOf(right), onsets: [], durationSec: buffer.duration } };
-  } catch {
-    return null; // sona may read WAV encodings that this browser cannot
-  }
-}
-function showAB() {
-  const onOriginal = state.abSide === 'original';
-  el('ab-bar').classList.toggle('hidden', !state.original);
-  for (const [id, on] of [['btn-ab-original', onOriginal], ['btn-ab-reversed', !onOriginal]]) {
-    el(id).classList.toggle('active-toggle', on);
-    el(id).setAttribute('aria-pressed', String(on));
-  }
-}
-function clearAB() {
-  if (state.abSide === 'original') stopAudio();
-  state.original = null;
-  state.abSide = 'reversed';
-  showAB();
-}
-function playbackPosition() {
-  if (!state.playing) return 0;
-  const t = state.playOffset + (state.audioCtx.currentTime - state.playStartCtxTime);
-  return state.loop ? t % currentBuffer().duration : t;
-}
-/** Switch sides at the same playback position so the ear compares the same moment. */
-function playSide(side) {
-  const at = playbackPosition();
-  state.abSide = side;
-  showAB();
-  playFrom(at < currentBuffer().duration - 0.02 ? at : 0);
-}
-el('btn-ab-original').onclick = () => playSide('original');
-el('btn-ab-reversed').onclick = () => playSide('reversed');
-
-// --- DSP chips: effects belong before the mastering stage ------------------
-/** Offset of the trailing `|> normalize(...) |> limit(...)` run, or the end of the code if there is none. */
-function masteringOffset(code) {
-  // Blank out sharps (F#5), strings and comments, keeping the length, so they can't look like syntax.
-  const src = code.replace(
-    /\b[A-Ga-g]#\d|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:#|\/\/)[^\n]*/g,
-    s => ' '.repeat(s.length),
-  );
-  const pipes = [];
-  let depth = 0;
-  for (let i = 0; i < src.length; i++) {
-    if (src[i] === '(') depth++;
-    else if (src[i] === ')') depth--;
-    else if (depth === 0 && src.startsWith('|>', i)) pipes.push(i);
-  }
-  let offset = null;
-  let end = src.length;
-  for (const start of pipes.reverse()) {
-    // Master stages take flat arguments. Anything after the `)` means this pipe ends another statement.
-    if (!/^\|>\s*(?:normalize|limit)\s*(?:\([^()]*\))?[\s;]*$/.test(src.slice(start, end))) break;
-    offset = start;
-    end = start;
-  }
-  return offset ?? code.trimEnd().length;
-}
-function insertSnippet(snippet, label) {
-  // Duck against the patch's own kick when there is one.
-  const kick = editor.value.match(/^[ \t]*let[ \t]+(\w*kick\w*)/m);
-  const stage = kick ? snippet.replace('repeat(8, 1b, kick())', kick[1]) : snippet;
-  const at = masteringOffset(editor.value);
-  const mastered = at < editor.value.trimEnd().length;
-  // Pipes may already sit on their own line; reuse that line break instead of stacking another.
-  const lineStart = editor.value.lastIndexOf('\n', at - 1) + 1;
-  const ownLine = mastered && editor.value.slice(lineStart, at).trim() === '';
-  const start = ownLine ? lineStart : at;
-  const lead = ownLine ? '  ' : '\n  ';
-  const text = lead + stage + (ownLine ? '\n' : mastered ? '\n  ' : '');
-  editor.focus();
-  editor.setSelectionRange(start, start);
-  // execCommand keeps the browser's native undo history; setRangeText does not.
-  if (!document.execCommand('insertText', false, text)) {
-    editor.setRangeText(text);
-    editor.dispatchEvent(new Event('input', { bubbles: true }));
-  }
-  editor.setSelectionRange(start + lead.length, start + lead.length + stage.length);
-  const status = el('status-msg');
-  status.className = 'status-ok';
-  status.textContent = `Added ${label}${mastered ? ' before the mastering stage' : ''}. Press RENDER + PLAY to hear it.`;
-}
-document.querySelectorAll('.chip').forEach(btn => {
-  btn.onclick = () => insertSnippet(btn.dataset.snip, btn.textContent.replace('+', '').trim());
-});
-const fxSelect = el('fx-select');
-if (fxSelect) {
-  fxSelect.onchange = () => {
-    if (!fxSelect.value) return;
-    const label = fxSelect.options[fxSelect.selectedIndex].textContent;
-    insertSnippet(fxSelect.value, label);
-    fxSelect.value = '';
-  };
-}
-// --- end of shared block ----------------------------------------------------
-
-function base64ToBytes(b64) {
-  const bin = atob(b64);
-  const arr = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-  return arr;
-}
-
-// Link format shared with demo.html: #patch=<base64url of JSON {c: code, s: seed, r: rate, v: vars, n: name}>
-function encodePatchHash(patch) {
-  const bytes = new TextEncoder().encode(JSON.stringify(patch));
-  let bin = '';
-  for (const b of bytes) bin += String.fromCharCode(b);
-  return '#patch=' + btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-function decodePatchHash() {
-  const h = location.hash || '';
-  if (!h.startsWith('#patch=')) return null;
-  let text;
-  try {
-    const bin = atob(h.slice(7).replace(/-/g, '+').replace(/_/g, '/'));
-    text = new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(bin, ch => ch.charCodeAt(0)));
-  } catch {
-    return null;
-  }
-  try {
-    const patch = JSON.parse(text);
-    return typeof patch?.c === 'string' ? patch : null;
-  } catch {
-    return text.trimStart().startsWith('{') ? null : { c: text }; // older demo links carried bare .sona source
-  }
-}
-
-function openSharedPatch(patch) {
-  const name = typeof patch.n === 'string' && /^[\w-]{1,64}$/.test(patch.n) ? patch.n : 'shared-patch';
-  const vars = {};
-  for (const [k, v] of Object.entries(patch.v || {})) if (typeof v === 'string') vars[k] = v;
-  loadPatch({ name, code: patch.c, seed: patch.s, rate: patch.r, vars });
-  return renderAndPlay(false);
-}
-
-async function boot() {
-  try {
-    state.sona = await loadSona('./sona.wasm');
-    const kb = (state.sona.wasmBytes / 1024).toFixed(0);
-    el('wasm-badge').textContent = `v${state.sona.version()} · LOCAL`;
-    state.presets = state.sona.presets();
-    el('preset-count-label').textContent = `Sounds (${state.presets.length})`;
-
-    const shared = decodePatchHash();
-    const wanted = new URLSearchParams(location.search).get('preset');
-    if (resumeSession()) await renderAndPlay(false);
-    else if (shared) await openSharedPatch(shared);
-    else {
-      const broken = location.hash.startsWith('#patch=');
-      await selectPreset(state.presets.find(p => p.name === wanted) || state.presets[0], false);
-      if (broken) {
-        el('status-msg').className = 'status-err';
-        el('status-msg').textContent = 'That patch link is damaged or incomplete, so a preset was loaded instead.';
-      }
-    }
-  } catch (err) {
-    el('wasm-badge').textContent = 'WASM LOAD ERROR';
-    el('status-msg').className = 'status-err';
-    el('status-msg').textContent = 'Failed to load sona.wasm: ' + err.message;
-  }
-}
-
-function renderPresetList() {
-  const list = el('preset-list');
-  const { scrollTop, scrollLeft } = list;
-  list.innerHTML = '';
-  const q = (el('preset-search')?.value || '').trim().toLowerCase();
-  const filtered = state.presets.filter(p =>
-    (state.activeCat === 'all' || p.category === state.activeCat) &&
-    (!q || p.name.toLowerCase().includes(q) || p.description.toLowerCase().includes(q))
-  );
-
-  for (const p of filtered) {
-    const btn = document.createElement('button');
-    btn.className = 'preset-item' + (state.activePreset?.name === p.name ? ' active' : '');
-    btn.innerHTML = `
-      <div class="preset-top">
-        <span class="preset-name">${p.name}</span>
-        <span class="preset-cat">${p.category}</span>
+    </section>
+    <section id="use-it" aria-label="Export sound">
+      <h2><span class="step">3</span>Use it</h2>
+      <div class="exports">
+        <button class="primary" id="btn-dl-wav"><svg><use href="#download"/></svg>Download WAV</button>
+        <button id="btn-copy-sona"><svg><use href="#copy"/></svg><span>Copy .sona</span></button>
+        <button id="btn-copy-js"><svg><use href="#code"/></svg><span>Copy JS + WASM snippet</span></button>
+        <button id="btn-copy-agent"><svg><use href="#spark"/></svg><span>Copy Agent Prompt</span></button>
+        <button id="btn-share"><svg><use href="#link"/></svg><span>Share Link</span></button>
       </div>
-      <div class="preset-desc">${p.description}</div>
-    `;
-    btn.onclick = () => selectPreset(p, true);
-    list.appendChild(btn);
-  }
-  list.scrollTop = scrollTop;
-  list.scrollLeft = scrollLeft;
-}
-
-function selectPreset(preset, autoplay) {
-  if (location.hash) history.replaceState(null, '', location.pathname + location.search);
-  loadPatch({ name: preset.name, code: presetText(preset) });
-  return renderAndPlay(autoplay);
-}
-
-function renderMacroRack(params) {
-  const rack = el('macro-rack');
-  if (!params || params.length === 0) {
-    rack.classList.add('hidden');
-    rack.innerHTML = '';
-    return;
-  }
-  rack.classList.remove('hidden');
-  rack.innerHTML = '<span style="font-family:var(--mono);font-size:10px;color:var(--mint);font-weight:700;letter-spacing:0.08em;">LIVE PARAMS</span>';
-  for (const p of params) {
-    const curVal = state.paramValues[p.name] !== undefined ? parseFloat(state.paramValues[p.name]) : p.default;
-    const min = p.min !== null ? p.min : Math.min(0, p.default * 0.25);
-    const max = p.max !== null ? p.max : Math.max(p.default * 2, 1);
-    const step = (max - min) / 200;
-    const wrap = document.createElement('label');
-    wrap.style.cssText = 'display:flex;align-items:center;gap:6px;background:var(--bg);border:1px solid var(--border);border-radius:5px;padding:4px 8px;font-family:var(--mono);font-size:10px;color:var(--muted);';
-    const valSpan = document.createElement('span');
-    valSpan.style.color = 'var(--text)';
-    valSpan.textContent = `${curVal.toFixed(max > 20 ? 0 : 2)}${p.unit}`;
-    const inp = document.createElement('input');
-    inp.type = 'range';
-    inp.min = String(min);
-    inp.max = String(max);
-    inp.step = String(step > 0 ? step : 0.01);
-    inp.value = String(curVal);
-    inp.style.width = '88px';
-    inp.style.accentColor = '#38e0c4';
-    inp.oninput = () => {
-      const v = parseFloat(inp.value);
-      valSpan.textContent = `${v.toFixed(max > 20 ? 0 : 2)}${p.unit}`;
-      state.paramValues[p.name] = `${v}${p.unit}`;
-      noteEdit();
-    };
-    inp.onchange = () => renderAndPlay(true);
-    wrap.append(document.createTextNode(p.name), inp, valSpan);
-    rack.appendChild(wrap);
-  }
-}
-
-async function reverseWavFile(file) {
-  if (!state.sona || !file) return;
-  const status = el('status-msg');
-  status.className = 'status-ok';
-  status.textContent = `Reverse-synthesizing ${file.name} in browser WASM...`;
-  const job = ++state.renderJob;
-  const buf = new Uint8Array(await file.arrayBuffer());
-  const original = await decodeOriginal(buf);
-  if (job !== state.renderJob) return;
-  const mode = el('reverse-mode')?.value || 'hifi';
-  const res = state.sona.reverse(buf, mode);
-  if (res.error) {
-    status.className = 'status-err';
-    status.textContent = `Reverse failed: ${res.error}`;
-    return;
-  }
-  loadPatch({ name: file.name.replace(/\.wav$/i, '') + '-reversed', code: res.code, baseline: null });
-  state.original = original;
-  if (!(await renderAndPlay(true))) return;
-  // PROOF PNG holds the split-screen comparison when provided; stay on the waveform so A/B is in view
-  if (res.diff_png_base64) {
-    el('proof-img').src = 'data:image/png;base64,' + res.diff_png_base64;
-  }
-  const cmp = res.comparison;
-  status.className = 'status-ok';
-  if (cmp) {
-    status.textContent = `Reversed ${file.name} -> ${res.archetype} | similarity score ${cmp.overall_match_pct.toFixed(1)}% | ${res.reverse_ms.toFixed(0)} ms | ${original ? 'compare A/B by ear' : 'this browser cannot decode the original for A/B'}`;
-  } else {
-    status.textContent = `Decompiled ${file.name} -> FAST DDSP (editable) | ${res.reverse_ms.toFixed(0)} ms | ${original ? 'compare A/B by ear & twist knobs' : 'editable patch loaded'}`;
-  }
-}
-
-async function renderAndPlay(autoplay) {
-  if (!state.sona) return false;
-  const status = el('status-msg');
-  const job = ++state.renderJob;
-  const body = {
-    code: editor.value,
-    title: state.activePreset ? state.activePreset.name : 'CUSTOM PATCH',
-    sample_rate: parseInt(el('sample-rate').value, 10),
-    seed: parseInt(el('seed-input').value || '42', 10),
-    vars: { ...state.paramValues },
-  };
-  const data = state.sona.render(body);
-
-  if (data.error) {
-    status.className = 'status-err';
-    status.textContent = data.error;
-    return false;
-  }
-
-  state.lastResult = data;
-  state.abSide = 'reversed';
-  showAB();
-  renderMacroRack(data.params);
-  const a = data.analysis;
-  status.className = 'status-ok';
-  status.textContent = `Compiled in browser WASM — ${a.duration_sec.toFixed(2)}s @ ${a.sample_rate} Hz`;
-  el('render-stats').textContent = `${data.render_ms.toFixed(1)} ms | ${(data.wav_bytes / 1024).toFixed(1)} KB WAV`;
-
-  updateTelemetry(a);
-  el('proof-img').src = 'data:image/png;base64,' + data.png_base64;
-  drawWaveform(0);
-
-  const wavBytes = base64ToBytes(data.wav_base64);
-  const decoded = await ensureAudioCtx().decodeAudioData(wavBytes.buffer.slice(0));
-  if (job !== state.renderJob) return false; // a newer render superseded this one
-  state.audioBuffer = decoded;
-  showJudge(body, a, decoded);
-  el('time-readout').textContent = `0.00s / ${state.audioBuffer.duration.toFixed(2)}s`;
-
-  if (autoplay) playFrom(0);
-  return true;
-}
-
-function stopAudio() {
-  if (state.sourceNode) {
-    try { state.sourceNode.stop(); } catch {}
-    state.sourceNode.disconnect();
-    state.sourceNode = null;
-  }
-  state.playing = false;
-  if (state.rafId) cancelAnimationFrame(state.rafId);
-  drawWaveform(0);
-}
-
-async function playFrom(offsetSec) {
-  const buffer = currentBuffer();
-  if (!buffer || !state.audioCtx) return;
-  stopAudio();
-  if (state.audioCtx.state === 'suspended') await state.audioCtx.resume();
-
-  const src = state.audioCtx.createBufferSource();
-  src.buffer = buffer;
-  src.loop = state.loop;
-
-  const analyser = state.audioCtx.createAnalyser();
-  analyser.fftSize = 2048;
-  analyser.smoothingTimeConstant = 0.78;
-
-  const gainNode = state.audioCtx.createGain();
-  gainNode.gain.value = volumeFraction();
-  state.gainNode = gainNode;
-
-  src.connect(analyser);
-  analyser.connect(gainNode);
-  gainNode.connect(state.audioCtx.destination);
-
-  const clamped = Math.max(0, Math.min(offsetSec, buffer.duration - 0.01));
-  src.start(0, clamped);
-  state.sourceNode = src;
-  state.analyser = analyser;
-  state.playing = true;
-  state.playOffset = clamped;
-  state.playStartCtxTime = state.audioCtx.currentTime;
-
-  src.onended = () => {
-    if (state.sourceNode === src && !state.loop) {
-      state.playing = false;
-      drawWaveform(0);
-      el('time-readout').textContent = `0.00s / ${buffer.duration.toFixed(2)}s`;
-    }
-  };
-  animateScope();
-}
-
-function animateScope() {
-  if (!state.playing || !currentBuffer() || !state.analyser) return;
-  const dur = currentBuffer().duration;
-  let elapsed = state.playOffset + (state.audioCtx.currentTime - state.playStartCtxTime);
-  if (state.loop) elapsed = elapsed % dur;
-  const frac = Math.min(1, elapsed / Math.max(dur, 0.001));
-  el('time-readout').textContent = `${elapsed.toFixed(2)}s / ${dur.toFixed(2)}s`;
-  drawWaveform(frac);
-  drawLiveFFT();
-  state.rafId = requestAnimationFrame(animateScope);
-}
-
-function drawWaveform(playFrac) {
-  const canvas = el('wave-canvas');
-  const ctx = canvas.getContext('2d');
-  const w = canvas.width, h = canvas.height;
-  ctx.fillStyle = '#07090e';
-  ctx.fillRect(0, 0, w, h);
-
-  ctx.strokeStyle = 'rgba(130, 145, 171, 0.14)';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(0, h / 2); ctx.lineTo(w, h / 2);
-  ctx.moveTo(0, h * 0.25); ctx.lineTo(w, h * 0.25);
-  ctx.moveTo(0, h * 0.75); ctx.lineTo(w, h * 0.75);
-  ctx.stroke();
-
-  const view = currentView();
-  if (!view) return;
-  const pl = view.l;
-  const pr = view.r;
-  const n = pl.length;
-  const mid = h / 2;
-  const amp = h * 0.44;
-
-  for (let i = 0; i < n; i++) {
-    const x = (i / n) * w;
-    const bw = Math.max(1.5, w / n - 0.5);
-    const hr = pr[i] * amp;
-    ctx.fillStyle = 'rgba(168, 108, 255, 0.55)';
-    ctx.fillRect(x, mid - hr, bw, hr * 2);
-    const hl = pl[i] * amp;
-    ctx.fillStyle = 'rgba(56, 224, 196, 0.85)';
-    ctx.fillRect(x, mid - hl, bw, hl * 2);
-  }
-
-  const onsets = view.onsets;
-  const durMs = Math.max(1, view.durationSec * 1000);
-  ctx.fillStyle = '#f5b642';
-  for (const ms of onsets) ctx.fillRect((ms / durMs) * w, 0, 2, 12);
-
-  if (playFrac > 0) {
-    const px = playFrac * w;
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(px, 0); ctx.lineTo(px, h);
-    ctx.stroke();
-  }
-}
-
-function drawLiveFFT() {
-  const canvas = el('fft-canvas');
-  const ctx = canvas.getContext('2d');
-  const w = canvas.width, h = canvas.height;
-  ctx.fillStyle = '#07090e';
-  ctx.fillRect(0, 0, w, h);
-  if (!state.analyser) return;
-
-  const bins = state.analyser.frequencyBinCount;
-  const freqData = new Uint8Array(bins);
-  state.analyser.getByteFrequencyData(freqData);
-
-  const bars = 96;
-  for (let i = 0; i < bars; i++) {
-    const f0 = Math.floor(Math.pow(i / bars, 2.0) * (bins * 0.72));
-    const f1 = Math.max(f0 + 1, Math.floor(Math.pow((i + 1) / bars, 2.0) * (bins * 0.72)));
-    let peak = 0;
-    for (let k = f0; k < f1 && k < bins; k++) if (freqData[k] > peak) peak = freqData[k];
-    const bh = (peak / 255) * (h - 14);
-    const x = (i / bars) * w;
-    const bw = (w / bars) - 2;
-    const grad = ctx.createLinearGradient(0, h - bh, 0, h);
-    grad.addColorStop(0, '#38e0c4');
-    grad.addColorStop(0.55, '#6b7cff');
-    grad.addColorStop(1, '#261a4a');
-    ctx.fillStyle = grad;
-    ctx.fillRect(x, h - bh, Math.max(2, bw), bh);
-  }
-}
-
-function updateTelemetry(a) {
-  const badge = el('qa-badge');
-  badge.className = 'qa-badge qa-' + a.verdict;
-  badge.textContent = 'QA ' + a.verdict.toUpperCase();
-
-  el('m-lufs').textContent = a.integrated_lufs.toFixed(1) + ' LUFS';
-  el('m-peak').textContent = a.peak_dbfs.toFixed(1) + ' dBFS';
-  if (el('q-lufs')) el('q-lufs').textContent = a.integrated_lufs.toFixed(1) + ' LUFS';
-  if (el('q-peak')) el('q-peak').textContent = a.peak_dbfs.toFixed(1) + ' dBFS';
-  if (el('q-clip')) {
-    el('q-clip').textContent = String(a.clipping_samples);
-    el('q-clip').style.color = a.clipping_samples > 0 ? 'var(--red)' : 'var(--mint)';
-  }
-  el('m-cent').textContent = Math.round(a.spectral_centroid_hz) + ' Hz';
-  el('m-crest').textContent = a.crest_factor_db.toFixed(1) + ' dB';
-  el('m-corr').textContent = (a.stereo_correlation >= 0 ? '+' : '') + a.stereo_correlation.toFixed(2);
-  const clipEl = el('m-clip');
-  clipEl.textContent = String(a.clipping_samples);
-  clipEl.className = 'metric-v ' + (a.clipping_samples > 0 ? 'bad' : 'accent');
-
-  const bands = [
-    ['SUB', a.bands_db.sub_20_60hz],
-    ['BASS', a.bands_db.bass_60_250hz],
-    ['LMID', a.bands_db.low_mid_250_500hz],
-    ['MID', a.bands_db.mid_500_2khz],
-    ['HMID', a.bands_db.high_mid_2k_6khz],
-    ['AIR', a.bands_db.air_6k_20khz],
-  ];
-  const bm = el('band-meters');
-  bm.innerHTML = '';
-  for (const [label, db] of bands) {
-    const pct = Math.max(4, Math.min(100, ((db + 80) / 72) * 100));
-    bm.innerHTML += `
-      <div class="band">
-        <div class="band-db">${db <= -100 ? '-inf' : db.toFixed(0)}</div>
-        <div class="band-bar-wrap"><div class="band-bar" style="height:${pct}%"></div></div>
-        <div class="band-lbl">${label}</div>
-      </div>
-    `;
-  }
-
-  const notes = el('qa-notes');
-  notes.innerHTML = '';
-  for (const n of a.notes) {
-    const div = document.createElement('div');
-    div.className = 'qa-note';
-    if (n.startsWith('FAIL')) div.style.borderLeftColor = 'var(--red)';
-    else if (n.startsWith('WARN')) div.style.borderLeftColor = 'var(--amber)';
-    div.textContent = n;
-    notes.appendChild(div);
-  }
-}
-
-el('btn-render').onclick = () => renderAndPlay(true);
-el('btn-stop').onclick = stopAudio;
-el('btn-loop').onclick = () => {
-  state.loop = !state.loop;
-  el('btn-loop').classList.toggle('active-toggle', state.loop);
-  if (state.sourceNode) state.sourceNode.loop = state.loop;
-};
-el('btn-rand-seed').onclick = () => {
-  el('seed-input').value = Math.floor(Math.random() * 99999);
-  noteEdit();
-  renderAndPlay(true);
-};
-el('vol-slider').oninput = () => {
-  el('vol-readout').textContent = Math.round(volumeFraction() * 100) + '%';
-  if (state.gainNode) state.gainNode.gain.value = volumeFraction();
-};
-el('btn-share').onclick = async () => {
-  const hash = encodePatchHash({
-    c: editor.value,
-    s: parseInt(el('seed-input').value || '42', 10),
-    r: parseInt(el('sample-rate').value, 10),
-    v: state.paramValues,
-    n: state.activePreset?.name,
-  });
-  history.replaceState(null, '', hash);
-  saveDraftNow(); // the resumable session is tied to the URL
-  try {
-    await navigator.clipboard.writeText(location.href);
-    el('btn-share').textContent = 'COPIED!';
-    setTimeout(() => { el('btn-share').textContent = 'SHARE LINK'; }, 1400);
-  } catch {
-    el('status-msg').textContent = 'URL hash updated — copy address bar to share patch.';
-  }
-};
-
-el('wave-canvas').onclick = (e) => {
-  if (!currentBuffer()) return;
-  const rect = e.target.getBoundingClientRect();
-  const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-  playFrom(frac * currentBuffer().duration);
-};
-
-el('btn-dl-wav').onclick = () => {
-  if (!state.lastResult) return;
-  const bytes = base64ToBytes(state.lastResult.wav_base64);
-  downloadBlob(new Blob([bytes], { type: 'audio/wav' }), (state.activePreset?.name || 'sona') + '.wav');
-};
-el('btn-dl-png').onclick = () => {
-  if (!state.lastResult) return;
-  const bytes = base64ToBytes(state.lastResult.png_base64);
-  downloadBlob(new Blob([bytes], { type: 'image/png' }), (state.activePreset?.name || 'sona') + '-proof.png');
-};
-
-el('btn-reverse').onclick = () => el('wav-file-input').click();
-el('wav-file-input').onchange = (e) => {
-  const f = e.target.files && e.target.files[0];
-  if (f) reverseWavFile(f);
-  e.target.value = '';
-};
-window.addEventListener('dragover', (e) => { e.preventDefault(); });
-window.addEventListener('drop', (e) => {
-  e.preventDefault();
-  const f = e.dataTransfer?.files?.[0];
-  if (f && f.name.toLowerCase().endsWith('.wav')) reverseWavFile(f);
-});
-
-function downloadBlob(blob, name) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url; a.download = name; a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-document.querySelectorAll('.cat-tab').forEach(btn => {
-  btn.onclick = () => {
-    document.querySelectorAll('.cat-tab').forEach(b => b.classList.remove('active'));
-    btn.classList.add('active');
-    state.activeCat = btn.dataset.cat;
-    renderPresetList();
-  };
-});
-
-if (el('preset-search')) el('preset-search').oninput = renderPresetList;
-
-document.addEventListener('click', (e) => {
-  const menu = el('more-menu');
-  if (menu && menu.open && !menu.contains(e.target)) menu.open = false;
-});
-
-document.querySelectorAll('.tab-btn').forEach(btn => {
-  btn.onclick = () => {
-    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-    btn.classList.add('active');
-    const v = btn.dataset.view;
-    el('view-live').classList.toggle('hidden', v !== 'live');
-    el('view-judge').classList.toggle('hidden', v !== 'judge');
-    el('view-details').classList.toggle('hidden', v !== 'details');
-  };
-});
-
-window.addEventListener('hashchange', () => {
-  const shared = state.sona && decodePatchHash();
-  if (shared) openSharedPatch(shared);
-});
-
-boot();
-</script>
+    </section>
+    <footer><span>Runs locally in your browser</span><span><kbd>Space</kbd> Replay <kbd>Ctrl ↵</kbd> Render &amp; play</span></footer>
+  </main>
+  <script type="module" src="./studio.js"></script>
 </body>
 </html>

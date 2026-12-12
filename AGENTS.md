@@ -1,6 +1,8 @@
 # AGENTS.md — Instructions for Orca, Claude Code, Codex (GPT), and Coding Agents
 
-This repository is **`sona`** (`v1.0.0`) — a zero-dependency, pure safe-Rust (`#![forbid(unsafe_code)]`) bidirectional procedural audio, SFX & music synthesis engine (**Code → Audio**, **Audio → Editable Code** via Hybrid Auto-DDSP/Bank/CMA-ES, **Perceptual Judge & Blind A/B Taste Learner**, **Physical Waveguide Synthesis**, **Agent-Vision Telemetry**, **Zero-Asset Physics Lab**, and **Multi-Take Sound Machines**).
+**`sona` is a sound-effect builder for games and apps. Every sound is editable code.**
+
+Design for a 30-second first session: pick an event, hear it, tweak **Pitch / Length / Brightness**, and leave with a WAV, code snippet or agent prompt. Keep the editor, Judge, blind A/B and spectral diagnostics behind **Advanced / Code**. Demos show the sounds in use.
 
 ---
 
@@ -37,10 +39,10 @@ This repository is **`sona`** (`v1.0.0`) — a zero-dependency, pure safe-Rust (
 | `src/png.rs` | Pure-Rust PNG encoder for 1120×580 acoustic proofs & split-screen compare diffs |
 | `src/pack.rs` | QA-gated `sona pack` + TypeScript (`--ts`), Godot 4 (`--gd`), Unity C# (`--cs`) codegen |
 | `src/studio_server.rs` + `studio/index.html` | Embedded local Web Studio (`sona studio --port 4410`) with `/api/render` & `/api/reverse` |
-| `crates/sona-wasm/` + `web/` | Zero-dep `web/sona.wasm` + client-side playground (`web/index.html`) + zero-asset arcade demo (`web/demo.html`) |
+| `crates/sona-wasm/` + `web/` | Browser Studio (`index.html`, `studio.css`, `studio.js`), event pads (`pads.js`), source transformations and handoff (`patch.js`), `judge.js` and `sona-wasm.js` |
 | `src/presets.rs` | 28 built-in presets (`sfx`, `ui`, `game`, `music`, `ambient`) |
 | `examples/` | Standalone `.sona` scripts including full tracks (`midnight_pulse.sona`, `berlin_warehouse.sona`) |
-| `tests/integration.rs` & `tests/stress.rs` | 42 tests (36 integration + 6 adversarial stress tests); unit tests live beside the code |
+| `tests/integration.rs`, `tests/judge.rs` & `tests/stress.rs` | Integration, Judge and stress tests; unit tests live beside the code |
 
 ---
 
@@ -56,6 +58,9 @@ cargo build --release
 # Rebuild zero-dep WebAssembly bundle (web/sona.wasm)
 .\scripts\build-wasm.ps1
 
+# Exercise Studio controls on every preset using web/sona.wasm (Node 22+)
+node scripts/test-studio.mjs
+
 # Render + inspect a preset or script
 .\target\release\sona.exe render --preset sfx-cinematic-braam -o $env:TEMP\out.wav --png $env:TEMP\proof.png --json
 
@@ -67,19 +72,11 @@ cargo build --release
 
 ---
 
-## Active Roadmap (Great Tasks for Parallel Orca Agents)
+## Active Roadmap
 
-1. **`REVERSE WAV` A/B Button + Transient-Aware SMS**
-   - Add an `ORIGINAL` vs `REVERSED` A/B toggle in `studio/index.html` and `web/index.html`.
-   - Preserve sharp drum/percussion onsets in `src/reverse.rs` Hi-Fi SMS mode.
-   - Add a button to send a reversed WAV straight into `seq(..., voice=...)` as a playable instrument.
-2. **MIDI → `.sona` Importer (`sona import track.mid -o track.sona`)**
-   - Pure-Rust SMF Type 0/1 parser (zero crates!) converting MIDI tracks into clean `.sona` `seq()` + `bpm` + multi-track `mix()`.
-3. **Studio Jam Mode & Stem Export**
-   - Playable computer keyboard / drum pad in `studio/index.html` + `web/index.html`.
-   - `sona stems song.sona -o ./stems/` — export top-level `let` bindings as individual WAV stems for Ableton / FL Studio.
-4. **Auto-Mix Doctor (`sona doctor track.wav`)**
-   - Automated mix critique: detect sub/mid imbalance, excessive HF harshness (`hf_diff`), phase issues, and print exact `.sona` `eq()`/`gain()` fix lines.
-5. **Pre-Public / Community Polish**
-   - Keep `README.md` synced as new DSP modules & presets land.
-   - Add more procedural SFX packs & "Recreate This Sound" community benchmarks.
+1. **Game and app workflow.** Reduce time to first sound on desktop and mobile. Test instant playback and all three sliders on every preset, including scripts without `param` declarations.
+2. **Human ↔ agent handoff.** Keep previews, exports, shared links and CLI/MCP rerenders reproducible. Improve short WAV reconstruction using original/generated comparisons and onset checks.
+3. **Event packs.** Build cohesive sets of UI feedback, pickups, movement and impacts. Check seed variations, loudness and transient quality across each set.
+4. **Export ergonomics.** Make WAV, `.sona` and browser snippets easy to drop into real projects. Verify pack bindings in TypeScript, Godot and Unity.
+
+**Paused:** MIDI import, DJ/jam tools, stem export and full-song DAW features. Maintain existing music examples without expanding the default workflow.

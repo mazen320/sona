@@ -1,14 +1,14 @@
 # sona
 
-**Procedural sound effects & synth audio as code, for AI agents + Zero-Asset Web Audio.**
+**A sound-effect builder for games and apps. Every sound is editable code.**
 
-[![Live WASM Studio](https://img.shields.io/badge/Try_Live-WASM_Studio-38e0c4?style=for-the-badge)](https://mazen320.github.io/sona/)
-[![Physics Sound Lab](https://img.shields.io/badge/Play_Live-Physics_Sound_Lab-ff6b6b?style=for-the-badge)](https://mazen320.github.io/sona/physics.html)
-[![Zero-Asset Demo](https://img.shields.io/badge/Play_Live-0_Audio_Files_Arcade-a86cff?style=for-the-badge)](https://mazen320.github.io/sona/demo.html)
-[![Zero Deps](https://img.shields.io/badge/Rust_Deps-0_Crates-f5b642?style=for-the-badge)](#architecture)
-[![Safe Rust](https://img.shields.io/badge/engine-forbid(unsafe__code)-38e0c4?style=for-the-badge)](#architecture)
+[**Open Web Studio →**](https://mazen320.github.io/sona/) No install. Audio stays in your browser.
 
-Write a few lines of `.sona`, get a WAV in milliseconds:
+1. **Pick an event.** Hear a button click, success chime or coin pickup immediately. Or drop a short WAV to approximate it in code.
+2. **Make it yours.** Adjust pitch, length and brightness. Try a new seed with **Variation**.
+3. **Use it.** Download the WAV, copy `.sona`, grab a JS + WASM snippet, send a prompt to your coding agent or share a link.
+
+Open **Advanced / Code** to edit the patch, compare takes blind, or inspect a spectrogram. Here’s a two-note success chime:
 
 ```sona
 duration 0.5s
@@ -16,42 +16,20 @@ mix(bell(E6, decay=180ms), at(70ms, bell(B6, decay=220ms)))
   |> reverb(room=0.4, mix=0.25)
   |> fade(in=0ms, out=200ms)
   |> normalize(-14LUFS)
-  |> limit(-1dB)
+  |> limit(-1.2dB)
 ```
 
-- **Sound as source code.** Diff it, review it, tweak one number. The same script and seed render the same sound.
-- **Agents can check their work.** Every render can return loudness, peak, clipping, brightness and a spectrogram PNG, so a model that can't hear still gets feedback.
-- **No audio files to ship.** The same engine runs in the browser as a self-contained WebAssembly file.
-- **Offline.** One native Rust binary with zero crates. No Python, ffmpeg, GPU or model weights.
+Keep `.sona` files in version control alongside your game or app. The same patch and seed reproduce the sound in the browser or with the offline, zero-dependency Rust CLI. [Coding agents](#connect-to-coding-agents-mcp--skill--multi-agent-ready) can check renders with QA JSON and spectrograms.
 
-| Layered Cinematic Braam | Sci-Fi Railgun |
-|---|---|
-| ![Layered Cinematic Braam spectrogram](docs/sfx_cinematic_braam.png) | ![Sci-Fi Railgun spectrogram](docs/sfx_railgun_shot.png) |
+**PASS** checks technical issues such as clipping and silence. Listen before you ship. For speech or realistic Foley, start with a recording.
 
-| Full 62 s acid techno track, one script | Web Studio |
-|---|---|
-| ![Berlin Warehouse Acid Techno proof](docs/berlin_warehouse_proof.png) | ![sona Web Studio](docs/studio_preview.png) |
-
----
-
-## Is it for you?
-
-| Great fit | Use something else |
-|---|---|
-| UI clicks, chimes, alerts, whooshes | Vocals, speech, realistic acoustic instruments |
-| Arcade and sci-fi SFX, impacts, lasers, pickups | Film-grade foley, where a recorded library wins |
-| Synth loops and stylized electronic tracks | Mixing and arranging full productions (use a DAW) |
-| Many variations of one sound from a seed | A site with three static clicks (just ship the WAVs) |
-
-**What to expect:** sounds are *synthesized*, so they sound like a good synth, not like a recording. The automatic QA catches clipping, silence, DC offset and phase problems. It cannot tell you whether a sound is *good*, so listen before you ship.
-
-This is `v0.8`, so the language may still change between minor versions.
+Hear it in context: [Physics Lab](https://mazen320.github.io/sona/physics.html) · [Arcade Demo](https://mazen320.github.io/sona/demo.html).
 
 ---
 
 ## Quick Start
 
-**No install:** open the [live Studio](https://mazen320.github.io/sona/), pick a preset, change a number, press `Ctrl+Enter`.
+**Web Studio:** [open it online](https://mazen320.github.io/sona/) or serve `web/` over localhost. Press `Space` to replay or `Ctrl+Enter` to render changes. To use the copied JS snippet, serve `sona-wasm.js` and `sona.wasm` beside your page.
 
 **Build from source** (Rust toolchain only, no crate downloads):
 
