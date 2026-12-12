@@ -1210,3 +1210,70 @@ mix(f1, f2, f3) |> env(40ms, 600ms, 0.45, 90ms) |> normalize(-16LUFS) |> limit(-
         assert!(moved, "{name}: tune knob did nothing");
     }
 }
+
+#[test]
+fn gated_layers_and_waveguide_render_cleanly() {
+    let render = |code: &str| dsl::render_source(code, &RenderOptions::default()).unwrap();
+    for layer in ["modes(480Hz, onset=15ms", "texture(4, seed=9", "voice(196Hz, formants=\"a\""] {
+        let open = render(&format!("duration 300ms\n{layer})"));
+        let cut = render(&format!("duration 300ms\n{layer}, gate=200ms, release=15ms)"));
+        assert_eq!(open.left[..8820], cut.left[..8820]);
+        assert!(cut.left[9482..].iter().chain(&cut.right[9482..]).all(|&v| v == 0.0));
+        let mid = 9151;
+        assert!((cut.left[mid] - 0.5 * open.left[mid]).abs() <= 0.002 * open.left[mid].abs() + 1e-7);
+    }
+    for name in ["pipe", "waveguide"] {
+        let audio = render(&format!(
+            "duration 950ms\nseed 5\n{name}(D4, jet=0.62, breath=0.15, bright=0.7, vibrato=9, decay=2s) |> normalize(-14LUFS) |> limit(-1.2dB)"
+        ));
+        assert_clean(&audio, name);
+        assert_eq!((audio.left[0], audio.left[audio.len() - 1]), (0.0, 0.0));
+        assert!(analysis::analyze(&audio).hf_diff_max < 0.04);
+    }
+}
+
+#[test]
+fn auto_beats_prior_single_family_scores_with_qa_and_live_knobs() {
+    use sona::reverse::{ReverseMode, ReverseOptions, reverse_audio};
+    // Freeze the v0.9.0 floors, and also run the live single-family
+    // decompilers on a short example won by each branch of the hybrid.
+    for (name, ddsp, bank) in [
+        ("ui-wood-tap", 82.2, 66.1),
+        ("game-laser", 76.7, 64.2),
+        ("game-footstep", 70.7, 41.0),
+        ("sfx-kill-confirm", 64.8, 71.0),
+    ] {
+        let opts = RenderOptions::default();
+        let audio = dsl::render_source(PRESETS.iter().find(|p| p.name == name).unwrap().code, &opts).unwrap();
+        let result = reverse_audio(&audio, &ReverseOptions {
+            mode: ReverseMode::parse("auto").unwrap(), effort: 0.1, ..Default::default()
+        }).unwrap();
+        let score = result.comparison.perceptual_match_pct;
+        assert!(score > ddsp && score > bank, "{name}: {score}");
+        if matches!(name, "game-laser" | "ui-wood-tap") {
+            for mode in [ReverseMode::Bank, ReverseMode::Ddsp] {
+                let fallback = reverse_audio(&audio, &ReverseOptions { mode, effort: 0.1, ..Default::default() }).unwrap();
+                let baseline = fallback.comparison.perceptual_match_pct;
+                assert!(score > baseline, "{name}: auto {score}, {mode:?} {baseline}");
+            }
+        }
+        assert!(!result.code.contains("partials(") && result.code.contains("param tune"));
+        assert_clean(&result.reconstructed, name);
+        let printed = dsl::render_source(&result.code, &opts).unwrap();
+        assert_eq!(printed.left, result.reconstructed.left);
+        assert_eq!(printed.right, result.reconstructed.right);
+        let moved = dsl::render_source(&result.code, &RenderOptions { vars: vec![("tune".into(), "0.8".into())], ..opts }).unwrap();
+        assert!(printed.left.iter().zip(&moved.left).any(|(x, y)| (x - y).abs() > 0.001));
+    }
+}
+
+#[test]
+fn auto_handles_short_low_rate_input_and_rejects_silence() {
+    use sona::decompile::auto;
+    let note = dsl::render_source("rate 8000\nduration 40ms\nsine(480Hz) |> fade(in=1ms, out=10ms)", &Default::default()).unwrap();
+    let fit = auto::decompile(&note, 0.01).unwrap();
+    let audio = dsl::render_source(&fit.code, &Default::default()).unwrap();
+    assert_eq!(audio.sample_rate, 8000);
+    assert_clean(&audio, "short low-rate note");
+    assert!(auto::decompile(&AudioBuffer::silence(8000, 400), 0.1).is_err());
+}

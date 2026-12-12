@@ -69,13 +69,15 @@ pub fn dsl_reference() -> &'static str {
 - `noise(white | pink | brown)`              — stereo decorrelated noise
 - `fm(carrier, ratio=2, index=3, decay=0.3s)`— phase-modulation FM synth
 - `pluck(note|freq, decay=0.993, bright=0.7)`— Karplus-Strong physical string
+- `pipe(note|freq, breath=0.12, jet=0.45, bright=0.65, vibrato=0, decay=1.5s)` / `waveguide` — open bore with a fractional-delay tuned loop. Breath, jet hardness and brightness are 0..1; vibrato is excursion in cents (0..60), decay is the nominal time to fall 40 dB
 - `chirp(start, end, curve=exp|lin)`         — pitch sweep (lasers/risers/UI)
 - `kick(freq=155Hz, end=44Hz, decay=180ms, punch=0.7)`
 - `snare(tone=195Hz, snappy=0.75, decay=160ms)`
 - `hat(decay=55ms, metallic=0.8)`            — TR-808 6-osc metallic hi-hat
 - `bell(freq|note, decay=450ms)`             — harmonic chime/bell
 - `modal(freq|note, material=wood|glass|ceramic|metal|marimba|stone, decay=250ms, strike=0.7)` — physical modal resonator
-- `modes(base, ratios="1,2.76,5.4", decays="0.6,0.4,0.2", amps="1,0.5,0.25", decay=1.0, attack=1ms, spread=0.15, onset=0ms, glide=1, glide_time=0.25*dur)` / `resonator` — custom inharmonic mode bank (Nyquist-safe; `decays` = seconds to fall 40 dB). `onset=` delays the strike; `glide=` (alias `end_ratio`) bends every mode's pitch towards `base*glide` along `glide^(1-e^(-t/glide_time))` — e.g. `modes(150Hz, ratios="1", glide=0.4, glide_time=80ms)` is a falling sub thump
+- `modes(base, ratios="1,2.76,5.4", decays="0.6,0.4,0.2", amps="1,0.5,0.25", decay=1.0, attack=1ms, spread=0.15, onset=0ms, glide=1, glide_time=0.25*dur, glide_curve=settle)` / `resonator` — Nyquist-safe inharmonic bank. `decays` = seconds to fall 40 dB. `onset` delays the strike. `glide` approaches a pitch ratio along `glide^(1-e^(-t/glide_time))`; `glide_curve=exp` reaches that ratio in `glide_time` at constant octaves/second
+- `modes`, `texture`, and `voice` accept `gate=200ms, release=15ms`: begin a smooth cutoff 200 ms from layer start (including any onset delay), reach silence at 215 ms. No gate by default; release defaults to 15 ms, minimum 1 ms
 - `voice(pitch|"220>240>210"|curve, formants="a"|"520>700, 1500, 2500", widths="60,80,100", gains="0,-6,-12dB", level="-12>0>-6dB", tilt=0.6, breath=0, attack=0ms, decay=none, tune=1)` — harmonic vocal/formant synth: pitch knots (Hz, `>` = over time) or a `ramp`/`arc`/`lfo` curve; formants are a vowel (`a e i o u`) or Hz knots per formant (`,` separates formants, `>` moves one over time); `widths` are half-widths in Hz; `level`/`gains` in dB (knots interpolate in dB); harmonic `n` is scaled by `n^-tilt`; `breath` adds formant-shaped noise; `tune` shifts pitch but not formants. Emitted by `sona reverse --mode bank`
 - `texture(bands=8 | "-6>-20>-40, 0>-12, -18dB", color=white|pink|brown|blue|violet|dB-per-octave, decay=none, attack=0ms, seed=random)` — sculpted multi-band noise for Foley/ambience: noise split into log-spaced bands (120 Hz–14 kHz) that sum back to white; each band is a dB gain or `>`-separated dB knots over time (knots crowd towards the attack); `color` tilts around 1 kHz. Emitted by `sona reverse --mode bank`
 - `pad("Cmaj7", detune=12, voices=4)`        — lush stereo chord pad
@@ -118,10 +120,11 @@ pub fn dsl_reference() -> &'static str {
 - `compress(threshold=-16dB, ratio=4, attack=8ms, release=80ms, makeup=2dB)` — studio bus compressor
 - `sidechain(trigger, threshold=-18dB, ratio=6, release=120ms, attack=3ms)` — rhythmic envelope ducker (alias `duck`)
 - `seamless(crossfade=180ms)`                — equal-power tail-to-head loop crossfade
-- `normalize(-14LUFS)` or `normalize(-1dB)`
+- `normalize(-14LUFS)` or `normalize(-1dB)` — optional `ceiling=-1.2dB` caps the gain before limiting to preserve transient shape
 - `limit(-1dB)`                              — brickwall true-peak limiter
 
 ## Audio -> Code (`sona reverse --mode ...`)
+- `auto` — compare gradient-tuned recipes and screened banks on the Bark judge, return the highest-scoring clean editable script. Up to 2.5 s after trimming; use `--effort 0.1` on native, reduced search in WASM
 - `hifi` (SMS `partials()`), `synth` (one classic patch), `smart` / `ddsp` (<=15-line layered decompile)
 - `bank` — 64-128 param DDSP bank fitted by exact gradients, printed as editable `modes()` (with `onset=`/`glide=`), `voice()` and `texture()` layers plus `tune`/`length` knobs. Best for voices, plates, bells and impact Foley; single-threaded, also in WASM
 

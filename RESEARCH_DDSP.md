@@ -182,3 +182,93 @@ Read soberly:
 - **WASM:** `--mode bank` runs in the browser (`sona_reverse_mode(.., 4)`): sword clash in 7.0 s at effort 0.05 (opt-level `z`), perceptual 73.4.
 
 Reproduce: `$env:CARGO_PROFILE_BENCH_OPT_LEVEL=3; $env:SONA_DECOMPILER_THREADS=8; cargo bench --bench ddsp -- bankmode effort=0.1`.
+
+## Hybrid decompiler: `sona reverse --mode auto`
+
+**84.85% mean perceptual match in 2.50 s per sound.** On this run, all 11
+printed scripts beat both single-family searches. The largest improvement
+over the stronger baseline was the four-hit footstep (+19.54 points).
+Kill-confirm went from 71.04 to 77.42. These are in-engine benchmarks, not
+a claim that the same margin holds on recordings or on every effort setting.
+
+### Reproduce
+
+```powershell
+$env:CARGO_PROFILE_BENCH_OPT_LEVEL=3
+$env:SONA_DECOMPILER_THREADS=8
+cargo bench --bench ddsp -- bankmode effort=0.1 proofs
+```
+
+44.1 kHz, Windows, native release optimizations. The columns are
+`compare().perceptual_match_pct` of the **rendered DSL** against the trimmed
+reference, not the training loss. The run times are wall seconds, one sound
+and engine at a time. As in the previous benchmark, DDSP uses eight search
+workers and excludes target setup, bank uses one thread, and both bank and
+auto include preparation. Auto fits independent candidates concurrently.
+`proofs` writes scripts, WAVs, PNGs and `ddsp-benchmark.csv` under `target/`.
+Add `auto-only` to skip the two baselines during iteration.
+
+| Sound | DDSP % | Bank % | Auto % | Auto family | Auto seconds | Auto hf_diff_max |
+|---|---:|---:|---:|---|---:|---:|
+| ui-click | 85.756121 | 92.030853 | 92.270535 | texture | 0.2150 | 0.03156 |
+| ui-notification | 54.754051 | 64.049288 | 79.171040 | strikes | 2.1049 | 0.04626 |
+| ui-wood-tap | 82.227707 | 66.114004 | 84.360374 | recipe | 1.5222 | 0.04150 |
+| game-laser | 76.748786 | 64.191135 | 79.089007 | echo | 1.4355 | 0.11574 |
+| game-coin | 74.638264 | 83.972906 | 90.356533 | strikes | 1.5184 | 0.04525 |
+| game-footstep | 70.691807 | 40.986567 | 90.230439 | recipe | 4.9542 | 0.00830 |
+| game-sword | 78.279870 | 82.438233 | 85.034385 | impact | 3.1385 | 0.07688 |
+| sfx-kill-confirm | 64.808086 | 71.040193 | 77.418397 | impact | 1.7620 | 0.10215 |
+| sfx-sword-clash | 63.396810 | 73.925157 | 75.448962 | plate | 3.3744 | 0.05604 |
+| sung vowel | 54.067038 | 82.375845 | 82.731079 | voice | 4.6344 | 0.01622 |
+| 32-mode plate | 64.387817 | 96.829400 | 97.284025 | plate | 2.8443 | 0.04217 |
+| **Mean** | **69.98** | **74.36** | **84.85** | | **2.50** | |
+
+Mean seconds per sound: DDSP 17.79, bank 2.88, auto 2.50. All 11 PCM WAVs
+passed `pass,clip=0,no_clicks,hf_diff<0.18`. Spectrogram inspection shows
+separate footstep attacks, the descending sweep and echo, moving vowel
+harmonics and the decaying plate modes. The metallic tails and diffuse
+noise remain approximations; listening tests were not part of this run.
+
+### What changed
+
+- A 2 ms RMS envelope locates attacks and estimates note-off. Short Hann
+  spectra supply peaks, harmonic concentration and a noise estimate.
+  A robust line in log pitch seeds fast sweeps. Autocorrelation of first
+  differences estimates echo delay when the ridge moves.
+- Fit a few acoustic starts, not the full evolutionary DDSP search plus the
+  full bank search. Recipes use the differentiable `Twin`, with a local
+  printed-control search for discrete mallet excitation lengths. Banks
+  compete on a short budget, then the leaders get a longer fit and a
+  low-rate judge descent. Reparse and QA the mastered scripts; compare
+  valid candidates (including a stereo spread variant) on `score.rs`.
+  High-crest sounds can cap normalization gain before the 5 ms limiter.
+- WASM flag 5 compares one screened bank and one recipe sequentially with
+  a smaller step budget. It does not run the native tournament.
+
+For a shared gate `G` and release `R`, let `u = (t-G)/R`. During release the
+amplitude is `(1-u)^2 (1+2u)`, with slopes `6u(1-u) G/R` and `6u²(1-u)`
+in log gate and log release. Outside that interval the envelope is constant
+and both slopes are zero. Release has a 1 ms floor. The reverse pass takes
+the dot products with the **dry** mix times the incoming sample adjoint,
+then gates the adjoint before propagating through modes, glides and noise.
+The printed calls use the same envelope relative to the layer start.
+
+The exponential sweep integrates `f0 * exp(log(ratio) * min(t/T, 1))`.
+The derivative of the bend w.r.t. log `T` is `-t/T` before `T`, zero
+afterwards. The phase derivatives accumulate over samples. Central
+differences check the gate, release and sweep parameters, and a second
+check compares the printed samples with the fitted model.
+
+### Pipe waveguide
+
+One bore circulation comprises an integer delay, a symmetric three-tap
+loss filter (one sample of delay), and a first-order allpass with phase
+matched at the fundamental. The feedback multiplier is at most 0.9985;
+the FIR has nonnegative coefficients summing to one. Vibrato reads a
+moving radiation tap outside that loop. In 16 dry pitch checks (55–3520 Hz
+at 44.1 and 48 kHz), interpolated rising crossings measured a worst error
+of **0.0257 cents**. Extreme and nonfinite controls were tested separately.
+
+Three mastered examples (A2, D4 with 9 cents vibrato, A5) measured -14 LUFS,
+zero clipping, zero detected clicks and `hf_diff_max` of 0.0028, 0.0039 and
+0.0300 respectively. The spectrograms show harmonic lines and smooth decay.

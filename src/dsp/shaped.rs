@@ -16,6 +16,26 @@ pub const MAX_HARMONICS: usize = 64;
 /// Lowest gain a knot can express, so knots can be interpolated in dB.
 const FLOOR: f64 = 1e-5;
 
+/// C1 release starting at `gate` seconds from the start of the layer.
+/// Returns the amplitude and its partials w.r.t. ln gate and ln release.
+/// The minimum release prevents a discontinuity even for `release=0ms`.
+pub fn cutoff(t: f64, gate: f64, release: f64) -> (f64, f64, f64) {
+    let width = release.max(0.001);
+    let u = (t - gate) / width;
+    if u <= 0.0 {
+        return (1.0, 0.0, 0.0);
+    }
+    if u >= 1.0 {
+        return (0.0, 0.0, 0.0);
+    }
+    let slope = 6.0 * u * (1.0 - u);
+    (
+        (1.0 - u).powi(2) * (1.0 + 2.0 * u),
+        slope * gate / width,
+        if release > 0.001 { slope * u } else { 0.0 },
+    )
+}
+
 /// Linear interpolation between knots spread over `0..len`: `(index, fraction)`.
 pub fn knot(i: usize, len: usize, knots: usize) -> (usize, f64) {
     if knots < 2 {

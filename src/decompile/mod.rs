@@ -8,6 +8,7 @@
 //! layer seeding, structural evolution, and part pruning to emit <=15-line readable
 //! `.sona` scripts with 4 live `param` knobs and zero `partials()` dumps.
 
+pub mod auto;
 pub mod bank;
 pub mod ddsp;
 pub mod recipe;

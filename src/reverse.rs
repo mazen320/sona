@@ -23,6 +23,8 @@ pub enum ReverseMode {
     /// The 64-128 parameter DDSP bank printed as `modes()` / `voice()` / `texture()` layers
     /// (voices, plates, Foley). Single-threaded, so it also runs in WASM.
     Bank,
+    /// Audition screened gradient recipes and banks on the same Bark judge.
+    Auto,
 }
 
 impl ReverseMode {
@@ -33,8 +35,9 @@ impl ReverseMode {
             "smart" | "decompile" | "clean" => Ok(ReverseMode::Smart),
             "ddsp" | "gradient" => Ok(ReverseMode::Ddsp),
             "bank" | "model" | "voice" | "foley" => Ok(ReverseMode::Bank),
+            "auto" => Ok(ReverseMode::Auto),
             other => Err(format!(
-                "Unknown reverse mode '{}': expected 'hifi', 'synth', 'smart', 'ddsp', or 'bank'",
+                "Unknown reverse mode '{}': expected 'hifi', 'synth', 'smart', 'ddsp', 'bank', or 'auto'",
                 other
             )),
         }
@@ -176,7 +179,7 @@ pub fn reverse_audio(reference: &AudioBuffer, opts: &ReverseOptions) -> Result<R
     if matches!(opts.mode, ReverseMode::Smart | ReverseMode::Ddsp) {
         return reverse_smart_decompile(reference, opts);
     }
-    if opts.mode == ReverseMode::Bank {
+    if matches!(opts.mode, ReverseMode::Bank | ReverseMode::Auto) {
         return reverse_bank(reference, opts);
     }
 
@@ -1119,11 +1122,15 @@ fn reverse_hifi_sms(
 }
 
 fn reverse_bank(reference: &AudioBuffer, opts: &ReverseOptions) -> Result<ReverseResult, String> {
-    let fit = crate::decompile::bank::decompile(reference, opts.effort)?;
+    let (name, fit) = if opts.mode == ReverseMode::Auto {
+        ("auto", crate::decompile::auto::decompile(reference, opts.effort)?)
+    } else {
+        ("ddsp-bank", crate::decompile::bank::decompile(reference, opts.effort)?)
+    };
     let comparison = analysis::compare(&fit.reference, &fit.audio);
     let wav_est_bytes = (44 + reference.len() * 4) as f64;
     Ok(ReverseResult {
-        archetype: format!("ddsp-bank ({})", fit.model),
+        archetype: format!("{name} ({})", fit.model),
         compression_ratio: wav_est_bytes / (fit.code.len().max(1) as f64),
         code: fit.code,
         reconstructed: fit.audio,

@@ -466,7 +466,7 @@ fn tool_reverse(args: &Json) -> Json {
     let effort = args
         .get("effort")
         .and_then(|v| v.as_f64())
-        .unwrap_or(0.20)
+        .unwrap_or(if mode == ReverseMode::Auto { 0.1 } else { 0.20 })
         .clamp(0.05, 2.0);
     let label = Path::new(wav_path)
         .file_name()
@@ -784,8 +784,8 @@ fn tools_schema() -> Json {
                         "properties",
                         Json::obj([
                             ("wav_path", Json::obj([("type", Json::str("string")), ("description", Json::str("Path to input WAV file to reverse-engineer"))])),
-                            ("mode", Json::obj([("type", Json::str("string")), ("description", Json::str("Synthesis mode: 'hifi' (default, 40-partial SMS, <=12s), 'synth' (fast classic patch), 'smart' (CMA-ES psychoacoustic decompiler -> <=15 readable lines), 'ddsp' (experimental gradient-based DDSP decompiler), or 'bank' (64-128 param DDSP bank -> editable modes()/voice()/texture() layers for voices, plates & Foley)"))])),
-                            ("effort", Json::obj([("type", Json::str("number")), ("description", Json::str("Search effort for 'smart'/'ddsp'/'bank' mode (0.05-2.0, default 0.20; use 0.05-0.1 for fast ddsp turnaround)"))])),
+                            ("mode", Json::obj([("type", Json::str("string")), ("description", Json::str("Synthesis mode: 'hifi' (default, 40-partial SMS, <=12s), 'synth' (fast classic patch), 'smart' (CMA-ES), 'ddsp' (gradient recipes), 'bank' (modes/voice/texture), or 'auto' (QA-gated hybrid of recipes and banks, <=2.5s of active input, live knobs)"))])),
+                            ("effort", Json::obj([("type", Json::str("number")), ("description", Json::str("Search effort for 'smart'/'ddsp'/'bank'/'auto' mode (0.05-2.0, default 0.1 for auto, 0.20 otherwise)"))])),
                             ("output_sona", Json::obj([("type", Json::str("string")), ("description", Json::str("Optional path to write generated .sona script"))])),
                             ("output_png", Json::obj([("type", Json::str("string")), ("description", Json::str("Optional path to save split-screen Reference vs Reconstructed PNG"))])),
                             ("max_iters", Json::obj([("type", Json::str("integer")), ("description", Json::str("Optimization budget (default 48)"))])),

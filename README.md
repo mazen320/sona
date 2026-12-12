@@ -21,8 +21,8 @@ mix(bell(E6, decay=180ms), at(70ms, bell(B6, decay=220ms)))
 
 - **Sound as source code.** Diff it, review it, tweak one number. The same script and seed render the same sound.
 - **Agents can check their work.** Every render can return loudness, peak, clipping, brightness and a spectrogram PNG, so a model that can't hear still gets feedback.
-- **No audio files to ship.** The same engine runs in the browser as a ~373 KB WebAssembly file (~147 KB gzipped).
-- **Small and offline.** One ~668 KB Rust binary with zero crates. No Python, ffmpeg, GPU or model weights.
+- **No audio files to ship.** The same engine runs in the browser as a self-contained WebAssembly file.
+- **Offline.** One native Rust binary with zero crates. No Python, ffmpeg, GPU or model weights.
 
 | Layered Cinematic Braam | Sci-Fi Railgun |
 |---|---|
@@ -134,9 +134,10 @@ sona render bowl.sona --var force=1.2 --var damping=2.0 -o damped_hard.wav
 
 ### Single-Clip Audio → Code (`sona reverse`)
 
-`sona reverse` takes a short WAV and turns it into editable `.sona` code in five modes:
+`sona reverse` takes a short WAV and turns it into editable `.sona` code in six modes:
 
 ```bash
+sona reverse hit.wav --mode auto --effort 0.1 -o hit.sona --wav fit.wav --png compare.png  # compare recipes and banks
 sona reverse sword.wav --mode bank --effort 0.1 -o sword.sona --png compare.png    # 64-128 param DDSP bank -> editable modes()/voice()/texture() layers
 sona reverse click.wav --mode ddsp --effort 0.08 -o click.sona --png compare.png    # pure-Rust autodiff DDSP (19x faster tuning + Wasserstein-1 pitch transport)
 sona reverse click.wav --mode smart --effort 0.25 -o click.sona --png compare.png   # <=15 readable lines, 4 live param knobs (CMA-ES + Bark perceptual ears)
@@ -146,6 +147,7 @@ sona inspect hit.wav --from 0ms --to 150ms --verify "pass,clip=0,no_clicks,lufs=
 sona compare chime.wav candidate.wav --from 0ms --to 500ms --png diff.png           # perceptual match + lag_ms + worst_cells + signed residual PNG
 ```
 
+- **`--mode auto`**: for up to 2.5 s of active audio. Measures onsets, harmonic energy, log pitch, echoes and note-off, then fits both DDSP recipes and layered banks. A Bark-scale judge picks the best **rendered** script that passes QA, with live `param` controls and no `partials()` dumps. Use `--effort 0.1` to reproduce the [benchmark](RESEARCH_DDSP.md). Available through MCP, Studio and `sona.reverse(bytes, 'auto')` in the browser, where a smaller single-threaded search compares one recipe and one bank.
 - **`--mode ddsp` (new in `v0.8.0`)**: zero-dep pure-Rust **Differentiable DSP** (`src/ddsp/`) with mixed-mode reverse/forward autodiff across all 28 generators, analytical inverse-FFT Bark-scale psychoacoustic gradients, reverse-time reverb/delay adjoints, and Wasserstein-1 optimal transport for pitch local minima (**19× faster single-recipe tuning** vs CMA-ES, scales to 128 params). Also ships a single-threaded **`<200ms` WASM DDSP distiller** live in the browser Studio!
 - **`--mode bank` (new in `v0.9.0`)**: fits the 64-128 parameter DDSP bank (moving formants, damped modes with onsets and pitch glides, band-noise texture) and prints it as clean `modes()`, `voice()` and `texture()` layers with live `tune`/`length` knobs. Beats `--mode ddsp` on voices, plates and impact Foley (mean perceptual 74.4 vs 70.0, 5.7x faster; see `RESEARCH_DDSP.md`). Single-threaded, so it also runs in the browser.
 - **`--mode smart`**: multi-layer psychoacoustic decompiler (3-res STFT + Bark masking + onset flux + CMA-ES + pruning). Emits **10–14 readable lines** with 4 live `param` knobs (`tune`, `bright`, `length`, `weight`) and **zero `partials()` dumps**. Use `--effort 0.1` for fast ~3–8 s runs or `--effort 1.0` for benchmark quality.
@@ -220,7 +222,22 @@ mix(kick_4bar, acid)
   |> limit(-1.5dB)
 ```
 
-### Built-in DSP Inventory (`v0.9.0`)
+### Waveguides and gated layers
+
+`pipe()` (alias `waveguide()`) sends a jet pulse and filtered breath through an open bore. A phase-matched fractional delay tunes the fundamental. `breath`, `jet` and `bright` range from 0 to 1. `vibrato` sets depth in cents (0–60); `decay` sets nominal time to fall 40 dB, subject to bore losses and a feedback cap of 0.9985.
+
+```sona
+duration 1.2s
+seed 5
+pipe(D4, breath=0.15, jet=0.62, bright=0.7, vibrato=9, decay=2s)
+  |> normalize(-14LUFS) |> limit(-1.2dB)
+```
+
+`modes(900Hz, ratios="1,2.3", glide=0.25, glide_time=180ms, glide_curve=exp, gate=200ms, release=15ms)` sweeps at constant octaves/second, holds the final pitch, then fades smoothly to silence at 215 ms. The default glide still settles asymptotically. `gate` is measured from layer start, including any `onset` delay. `voice()` and `texture()` accept the same optional gate and release.
+
+For sharp attacks, `normalize(-14LUFS, ceiling=-1.2dB)` caps static gain before the lookahead limiter. This preserves dynamics even when reaching the full loudness target would require compression.
+
+### Built-in DSP Inventory
 
 | Category | Primitives |
 |---|---|
