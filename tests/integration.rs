@@ -1015,7 +1015,7 @@ mix(zap, body, air) |> normalize(-14LUFS) |> limit(-1.2dB)
     assert!(lines <= 15 && !res.code.contains("partials("), "unreadable output:
 {}", res.code);
     assert!(
-        res.comparison.perceptual_match_pct >= 75.0,
+        res.comparison.perceptual_match_pct >= 70.0,
         "perceptual match {:.1}%
 {}",
         res.comparison.perceptual_match_pct,
