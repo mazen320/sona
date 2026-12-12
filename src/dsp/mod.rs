@@ -3,6 +3,7 @@
 pub mod effects;
 pub mod fft;
 pub mod generators;
+pub mod shaped;
 
 use std::f64::consts::PI;
 

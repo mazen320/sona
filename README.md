@@ -133,9 +133,10 @@ sona render bowl.sona --var force=1.2 --var damping=2.0 -o damped_hard.wav
 
 ### Single-Clip Audio → Code (`sona reverse`)
 
-`sona reverse` takes a short WAV and turns it into editable `.sona` code in four modes:
+`sona reverse` takes a short WAV and turns it into editable `.sona` code in five modes:
 
 ```bash
+sona reverse sword.wav --mode bank --effort 0.1 -o sword.sona --png compare.png    # 64-128 param DDSP bank -> editable modes()/voice()/texture() layers
 sona reverse click.wav --mode ddsp --effort 0.08 -o click.sona --png compare.png    # pure-Rust autodiff DDSP (19x faster tuning + Wasserstein-1 pitch transport)
 sona reverse click.wav --mode smart --effort 0.25 -o click.sona --png compare.png   # <=15 readable lines, 4 live param knobs (CMA-ES + Bark perceptual ears)
 sona reverse chime.wav --mode hifi -o chime.sona --png compare.png                  # tracks up to 40 partials (SMS resynthesis)
@@ -145,6 +146,7 @@ sona compare chime.wav candidate.wav --from 0ms --to 500ms --png diff.png       
 ```
 
 - **`--mode ddsp` (new in `v0.8.0`)**: zero-dep pure-Rust **Differentiable DSP** (`src/ddsp/`) with mixed-mode reverse/forward autodiff across all 28 generators, analytical inverse-FFT Bark-scale psychoacoustic gradients, reverse-time reverb/delay adjoints, and Wasserstein-1 optimal transport for pitch local minima (**19× faster single-recipe tuning** vs CMA-ES, scales to 128 params). Also ships a single-threaded **`<200ms` WASM DDSP distiller** live in the browser Studio!
+- **`--mode bank` (new in `v0.9.0`)**: fits the 64-128 parameter DDSP bank (moving formants, damped modes with onsets and pitch glides, band-noise texture) and prints it as clean `modes()`, `voice()` and `texture()` layers with live `tune`/`length` knobs. Beats `--mode ddsp` on voices, plates and impact Foley (mean perceptual 74.4 vs 70.0, 5.7x faster; see `RESEARCH_DDSP.md`). Single-threaded, so it also runs in the browser.
 - **`--mode smart`**: multi-layer psychoacoustic decompiler (3-res STFT + Bark masking + onset flux + CMA-ES + pruning). Emits **10–14 readable lines** with 4 live `param` knobs (`tune`, `bright`, `length`, `weight`) and **zero `partials()` dumps**. Use `--effort 0.1` for fast ~3–8 s runs or `--effort 1.0` for benchmark quality.
 - **Agent-Vision Telemetry (new in `v0.8.0`)**: full-file spectral coverage (`coverage_sec`), real `hf_diff_max`/`hf_diff_p99`, timestamped `events[]` (`clip_span`, `click`, `onset`) overlaid as PNG badges, frame-exact `--from`/`--to` zoom lens with adaptive FFT size, localized `compare` (`lag_ms`, `worst_cells[]`, signed residual heatmap PNG), and deterministic `--verify` assertions.
 - **Works best on** short designed sounds (`<=2.5s` for `smart`, `<=12s` for `hifi`/`synth`): clicks, chimes, UI sounds, zaps, whooshes, synth hits, tonal notes.
@@ -217,12 +219,12 @@ mix(kick_4bar, acid)
   |> limit(-1.5dB)
 ```
 
-### Built-in DSP Inventory (`v0.8.0`)
+### Built-in DSP Inventory (`v0.9.0`)
 
 | Category | Primitives |
 |---|---|
 | **Oscillators & Noise** | `sine`, `saw` (PolyBLEP), `square`/`pulse` (DC-compensated PolyBLEP), `tri` — **all support `ramp`/`arc`/`lfo` pitch curves**; `supersaw` (7-voice stereo detuned stack), `sub` (punchy analog sub), `noise(white\|pink\|brown)` |
-| **Physical, Synth & SMS** | `modes` / `resonator` (custom inharmonic mode bank, Nyquist-safe), `modal` (`wood`/`glass`/`ceramic`/`metal`/`marimba`/`stone`), `pluck` (Karplus-Strong), `fm` (supports pitch curves), `chirp` (exp/lin), `bell`, `pad` (stereo chord stack), `partials` (40-partial SMS), `residual` |
+| **Physical, Synth & SMS** | `modes` / `resonator` (custom inharmonic mode bank, Nyquist-safe, `onset=` + `glide=` pitch bends), `voice` (harmonic formant/vocal synth: pitch knots or curves, moving formants or vowels, `breath`), `texture` (multi-band sculpted noise for Foley/ambience), `modal` (`wood`/`glass`/`ceramic`/`metal`/`marimba`/`stone`), `pluck` (Karplus-Strong), `fm` (supports pitch curves), `chirp` (exp/lin), `bell`, `pad` (stereo chord stack), `partials` (40-partial SMS), `residual` |
 | **Percussion & Foley** | `kick`, `snare` (band-limited wires), `hat` (PolyBLEP TR-808 6-osc metallic cluster) |
 | **Sequencing & Groove** | `seq` (`acid` TB-303 w/ `~` slide & `!` accent, `supersaw`, `sub`, `pluck`, `saw`, `fm`, `bell`, or custom pitched `voice=my_sound`), `pattern` (velocity grid `X/x/o/g`), `swing`, `humanize`, `mix`, `at`, `repeat`, `stereo` |
 | **Modulation Curves** | `ramp(start, end)`, `arc(start, peak, end, pos)`, `lfo(rate, min, max, shape)` |
@@ -254,11 +256,13 @@ src/
 ├── dsp/
 │   ├── mod.rs         # Stereo AudioBuffer, ModCurve (ramp/arc/lfo), note/chord parser, RNG
 │   ├── generators.rs  # PolyBLEP oscs, supersaw, sub, TB-303 acid, FM, pluck, modal, drums, SMS partials
+│   ├── shaped.rs      # voice() & texture(): forward half of the DDSP bank (shared knot maths)
 │   ├── effects.rs     # ZDF SVF, Moog Ladder, 3-band EQ, transient, formant, comb, haas, sidechain, FDN reverb, 5ms lookahead limiter
 │   └── fft.rs         # Radix-2 Cooley-Tukey FFT & STFT frames
 ├── dsl/               # Lexer, depth-guarded parser, param directives, memory-bounded evaluator
 ├── analysis.rs        # ITU-R BS.1770 LUFS, 6-band FFT, 32x40 2D STFT + Bark perceptual comparison & QA verdict
-├── decompile/         # Psychoacoustic scorer (3-res STFT + Bark masking + onset flux) & CMA-ES Audio Decompiler (`--mode smart`)
+├── decompile/         # Psychoacoustic scorer (3-res STFT + Bark masking + onset flux), CMA-ES Audio Decompiler (`--mode smart`) & DDSP bank decompiler (`--mode bank`)
+├── ddsp/              # Pure-Rust differentiable DSP: spectral-loss adjoints, Recipe twin, 128-param modes/glides/voice/texture bank
 ├── machine.rs         # Multi-take physical Sound Machine fitter (`sona fit` -> <25-line .sona)
 ├── reverse.rs         # Audio -> Code (multi-layer Smart Decompiler, Hi-Fi SMS & fast Synth modes)
 ├── pack.rs            # QA-gated sound pack compiler + TypeScript, Godot 4 & Unity C# codegen

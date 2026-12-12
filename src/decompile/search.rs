@@ -268,34 +268,10 @@ impl Features {
 
 impl Target {
     /// Trims leading silence and caps length to short SFX (<= 2.5 s).
-    pub fn new(mut audio: AudioBuffer) -> Result<Self, String> {
-        const MAX_SECONDS: f64 = 2.5;
-        let peak = audio.peak_linear();
-        if peak < 1e-4 {
-            return Err("silent input".into());
-        }
-        let loud = |i: usize, k: f64| audio.left[i].abs().max(audio.right[i].abs()) as f64 > peak * k;
-        let first = (0..audio.len()).find(|&i| loud(i, 0.003)).unwrap_or(0);
-        let pad = (audio.sample_rate as f64 * 0.001) as usize;
-        let start = if first > 4 * pad { first - pad } else { 0 };
-        let tail = (0..audio.len()).rposition(|i| loud(i, 0.001)).unwrap_or(0) + 4 * pad;
-        let end = tail
-            .min(audio.len())
-            .min(start + (MAX_SECONDS * audio.sample_rate as f64) as usize);
-        audio.left = audio.left[start..end].to_vec();
-        audio.right = audio.right[start..end].to_vec();
-
-        let rep = analysis::analyze(&audio);
+    pub fn new(audio: AudioBuffer) -> Result<Self, String> {
+        let (audio, target_lufs) = super::prepare(audio, 2.5)?;
         let feat = Features::new(&audio);
         let print = Fingerprint::new(&audio);
-        let target_lufs = if rep.integrated_lufs.is_finite() {
-            // Match the reference's actual loudness unless the reference itself was clipped above -1.5 dBFS.
-            let safe_cap = (rep.integrated_lufs - rep.peak_dbfs - 1.5).min(-8.0);
-            let desired = rep.integrated_lufs.min(safe_cap);
-            ((desired * 2.0).round() / 2.0).clamp(-30.0, -8.0)
-        } else {
-            -14.0
-        };
         let ctx = Ctx {
             dur: ((audio.duration_sec() * 1000.0).ceil() / 1000.0).max(0.02),
             lufs: target_lufs,

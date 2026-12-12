@@ -26,12 +26,13 @@ This repository is **`sona`** (`v0.8.0`) — a zero-dependency, pure safe-Rust (
 | Path | Role |
 |---|---|
 | `src/dsp/mod.rs` | `AudioBuffer`, note/chord parser (`parse_chord_hz`), `MAX_BUFFER_FRAMES` OOM guard |
+| `src/dsp/shaped.rs` | `voice()` (harmonic formant synth) & `texture()` (band-split noise): forward half of `ddsp::bank`, shared knot maths so fitted models print sample-exact |
 | `src/dsp/generators.rs` | `sine`, `saw`, `supersaw`, `sub_bass`, `pulse`, `tri`, `noise`, `fm`, `pluck`, `chirp`, `kick`, `snare`, `hat`, `bell`, `modal`, `pad`, `partials`, `residual`, `acid303_sequence` |
 | `src/dsp/effects.rs` | `envelope`, `fade`, `svf_filter`, `ladder`, `eq`, `transient`, `formant`, `comb`, `haas`, `compress`, `sidechain`, `seamless`, `drive`, `bitcrush`, `chorus`, `delay`, `reverb` (allpass + 4-ch FDN), `trim` (2 ms de-click), `normalize`, `limit` (5 ms lookahead), `pitch_resample` |
 | `src/dsl/` | Lexer, recursive-descent parser (`MAX_PARSE_DEPTH=64`), evaluator (`eval.rs`), `param` declarations, `dsl_reference()` |
 | `src/analysis.rs` | ITU-R BS.1770 LUFS, 6-band FFT energy, spectral centroid/flatness, 16×24 2D STFT `compare()` |
-| `src/decompile/` | Psychoacoustic judge (`score.rs`), editable `Recipe` space, CMA-ES / gradient search (`--mode smart` / `--mode ddsp`) |
-| `src/ddsp/` | Experimental differentiable DSP: exact spectral-loss gradients, `Recipe` twin, 128-param bank (see `RESEARCH_DDSP.md`, `cargo bench --bench ddsp`) |
+| `src/decompile/` | Psychoacoustic judge (`score.rs`), editable `Recipe` space, CMA-ES / gradient search (`--mode smart` / `--mode ddsp`), DDSP bank decompiler (`bank.rs`, `--mode bank`) |
+| `src/ddsp/` | Experimental differentiable DSP: exact spectral-loss gradients, `Recipe` twin, 128-param modes/glides/voice/texture bank that emits `modes()`/`voice()`/`texture()` (see `RESEARCH_DDSP.md`, `cargo bench --bench ddsp -- bankmode`) |
 | `src/reverse.rs` | Audio → Code (`--mode hifi` 40-partial SMS, `--mode synth` classic patches) |
 | `src/png.rs` | Pure-Rust PNG encoder for 1120×580 acoustic proofs & split-screen compare diffs |
 | `src/pack.rs` | QA-gated `sona pack` + TypeScript (`--ts`), Godot 4 (`--gd`), Unity C# (`--cs`) codegen |
@@ -39,7 +40,7 @@ This repository is **`sona`** (`v0.8.0`) — a zero-dependency, pure safe-Rust (
 | `crates/sona-wasm/` + `web/` | Zero-dep `web/sona.wasm` + client-side playground (`web/index.html`) + zero-asset arcade demo (`web/demo.html`) |
 | `src/presets.rs` | 28 built-in presets (`sfx`, `ui`, `game`, `music`, `ambient`) |
 | `examples/` | Standalone `.sona` scripts including full tracks (`midnight_pulse.sona`, `berlin_warehouse.sona`) |
-| `tests/integration.rs` & `tests/stress.rs` | 29 tests (23 integration + 6 adversarial stress tests) |
+| `tests/integration.rs` & `tests/stress.rs` | 42 tests (36 integration + 6 adversarial stress tests); unit tests live beside the code |
 
 ---
 

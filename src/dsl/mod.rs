@@ -75,7 +75,9 @@ pub fn dsl_reference() -> &'static str {
 - `hat(decay=55ms, metallic=0.8)`            — TR-808 6-osc metallic hi-hat
 - `bell(freq|note, decay=450ms)`             — harmonic chime/bell
 - `modal(freq|note, material=wood|glass|ceramic|metal|marimba|stone, decay=250ms, strike=0.7)` — physical modal resonator
-- `modes(base, ratios="1,2.76,5.4", decays="0.6,0.4,0.2", amps="1,0.5,0.25", decay=1.0, attack=1ms, spread=0.15)` / `resonator` — custom inharmonic mode bank (Nyquist-safe)
+- `modes(base, ratios="1,2.76,5.4", decays="0.6,0.4,0.2", amps="1,0.5,0.25", decay=1.0, attack=1ms, spread=0.15, onset=0ms, glide=1, glide_time=0.25*dur)` / `resonator` — custom inharmonic mode bank (Nyquist-safe; `decays` = seconds to fall 40 dB). `onset=` delays the strike; `glide=` (alias `end_ratio`) bends every mode's pitch towards `base*glide` along `glide^(1-e^(-t/glide_time))` — e.g. `modes(150Hz, ratios="1", glide=0.4, glide_time=80ms)` is a falling sub thump
+- `voice(pitch|"220>240>210"|curve, formants="a"|"520>700, 1500, 2500", widths="60,80,100", gains="0,-6,-12dB", level="-12>0>-6dB", tilt=0.6, breath=0, attack=0ms, decay=none, tune=1)` — harmonic vocal/formant synth: pitch knots (Hz, `>` = over time) or a `ramp`/`arc`/`lfo` curve; formants are a vowel (`a e i o u`) or Hz knots per formant (`,` separates formants, `>` moves one over time); `widths` are half-widths in Hz; `level`/`gains` in dB (knots interpolate in dB); harmonic `n` is scaled by `n^-tilt`; `breath` adds formant-shaped noise; `tune` shifts pitch but not formants. Emitted by `sona reverse --mode bank`
+- `texture(bands=8 | "-6>-20>-40, 0>-12, -18dB", color=white|pink|brown|blue|violet|dB-per-octave, decay=none, attack=0ms, seed=random)` — sculpted multi-band noise for Foley/ambience: noise split into log-spaced bands (120 Hz–14 kHz) that sum back to white; each band is a dB gain or `>`-separated dB knots over time (knots crowd towards the attack); `color` tilts around 1 kHz. Emitted by `sona reverse --mode bank`
 - `pad("Cmaj7", detune=12, voices=4)`        — lush stereo chord pad
 - `partials(spec, pitch=1.0, bright=1.0, width=0.35)` — 40-partial Spectral Modeling additive synth (emitted by `sona reverse --mode hifi`)
 - `residual(env_spec)`                       — stochastic transient/breath residual layer paired with `partials()`
@@ -118,6 +120,10 @@ pub fn dsl_reference() -> &'static str {
 - `seamless(crossfade=180ms)`                — equal-power tail-to-head loop crossfade
 - `normalize(-14LUFS)` or `normalize(-1dB)`
 - `limit(-1dB)`                              — brickwall true-peak limiter
+
+## Audio -> Code (`sona reverse --mode ...`)
+- `hifi` (SMS `partials()`), `synth` (one classic patch), `smart` / `ddsp` (<=15-line layered decompile)
+- `bank` — 64-128 param DDSP bank fitted by exact gradients, printed as editable `modes()` (with `onset=`/`glide=`), `voice()` and `texture()` layers plus `tune`/`length` knobs. Best for voices, plates, bells and impact Foley; single-threaded, also in WASM
 
 ## Best Practices for AI Agents
 - Always end mastering chains with `|> normalize(-14LUFS) |> limit(-1dB)` (or `-16LUFS` for ambient).
