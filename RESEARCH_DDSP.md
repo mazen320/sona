@@ -112,15 +112,15 @@ Read this one soberly:
 ## Limits
 
 - Delay and reverb *knobs* use a waveform finite difference (their delay lines are whole samples). Gradients *through* both effects are exact.
-- Only the modal part of the 128-parameter model prints as code (`modes(...)`, up to 32). Voice and texture have no DSL equivalent yet.
+- ~~Only the modal part of the 128-parameter model prints as code.~~ Since v0.9.0 every block prints: see below.
 - The end-to-end search needs threads, so `--mode ddsp` is native-only. `ddsp::bank` and `ddsp::fit` do not.
 
 ## Recommendation for v0.8.0
 
 1. **Set `opt-level = 3` for the native release.** Same output, about 3x faster for *both* engines. Cost: 865 KB to 1.2 MB binary. Not applied here because binary size is a product decision.
 2. **Ship `--mode ddsp` as experimental**, default effort 0.05-0.1. Make it the `smart` default once `game-laser`-type sounds stop regressing.
-3. **Add two DSL primitives**, `voice(...)` (pitch curve + moving formants) and `texture(...)` (band-noise gains). The optimiser for them already exists; this unlocks editable speech-like and Foley output.
-4. **Give modes an onset and a pitch glide.** Directly targets the Foley plateau.
+3. **(Done in v0.9.0)** **Add two DSL primitives**, `voice(...)` (pitch curve + moving formants) and `texture(...)` (band-noise gains). The optimiser for them already exists; this unlocks editable speech-like and Foley output.
+4. **(Done in v0.9.0)** **Give modes an onset and a pitch glide.** Directly targets the Foley plateau.
 5. **Browser decompiling:** expose `fit::refine` from a fixed starting recipe in `sona-wasm`. At tens to hundreds of gradients it should fit in a second or so; not measured.
 
 ## Reproduce
@@ -131,3 +131,54 @@ cargo bench --bench ddsp -- basin refine bank
 cargo bench --bench ddsp -- decompile pick=0,1,3,4,5
 # numbers above: $env:CARGO_PROFILE_BENCH_OPT_LEVEL=3; (c) also SONA_DECOMPILER_THREADS=8
 ```
+
+## v0.9.0: the bank prints as `voice()`, `texture()` and gliding `modes()`
+
+Recommendations 3 and 4 above, shipped as `sona reverse --mode bank`.
+
+| Block | DSL | Gradient |
+|---|---|---|
+| Moving formants on a harmonic series | `voice("196>220>247", formants="520>700, 1500, 2500", widths=, gains=, level=, tilt=)` | unchanged, now shares its forward maths with the DSL (`dsp::shaped`) |
+| Band-noise gain trajectories | `texture(bands="-6>-20>-40, 0>-12, -18dB", seed=42)` | unchanged |
+| Mode onsets | `modes(..., onset=120ms)`, one call per onset group | fixed by analysis (a level track per mode), not differentiated |
+| Pitch glides | `modes(150Hz, ratios="1", glide=0.4, glide_time=80ms)` | new: `f(t) = f0 * ratio^(1 - e^(-t/T))`; ratio and `T` act through the phase, so their slopes are two more running sums |
+
+The printed script renders the fitted model to within 0.2% energy (unit test `printed_script_renders_the_fitted_model`), so nothing is lost between fitting and editing. `voice()` and `texture()` are also plain sound-design tools: vowels by name, pitch curves, `breath`, `color`, `decay`.
+
+**Shape tournament.** Four shapes get a short fit each, `score.rs` picks one, and it gets the remaining budget:
+
+| Shape | Blocks | Params |
+|---|---|---|
+| voice | 12 pitch + 12 level knots, 5 formants x 4 knots, 6x6 texture | 91 |
+| plate | 32 modes with onsets, 4x4 texture | 112 |
+| foley | 12 modes, 2 glides, 9x9 texture | 127 |
+| texture | 7 modes, 1 glide, 10x10 texture | 126 |
+
+**Benchmark** (`cargo bench --bench ddsp -- bankmode`, effort 0.1, opt-level 3, ddsp on 8 threads, bank on 1). Scores are of the rendered `.sona` script.
+
+| Sound | ddsp perc / all | **bank** perc / all | bank picks |
+|---|---|---|---|
+| ui-click | 85.8 / 76.5 | **92.0** / 72.2 | texture |
+| ui-notification | 54.8 / 56.5 | **64.0 / 83.8** | plate |
+| ui-wood-tap | **82.2** / 72.2 | 66.1 / **77.3** | texture |
+| game-laser | **76.7 / 94.5** | 64.2 / 86.9 | texture |
+| game-coin | 74.6 / 73.4 | **84.0 / 93.8** | plate |
+| game-footstep | **70.7** / 25.0 | 41.0 / **71.3** | voice |
+| game-sword | 78.3 / **91.7** | **82.4** / 77.5 | texture |
+| sfx-kill-confirm | 64.8 / **75.3** | **71.0** / 72.7 | plate |
+| sfx-sword-clash | 63.4 / 68.3 | **73.9 / 78.2** | plate |
+| sung vowel | 54.1 / 80.7 | **82.4 / 92.6** | voice |
+| 32-mode plate | 64.4 / 80.5 | **96.8 / 97.0** | plate |
+| **Mean** | 70.0 / 72.2 in 15.3 s | **74.4 / 82.1 in 2.7 s** | |
+
+All 11 bank scripts: QA pass, 0 clipped samples, `hf_diff_max` 0.006-0.140.
+
+Read soberly:
+
+- **Wins:** voices (+28.3 perc), plates (+32.4), impact Foley (sword clash +10.5, kill-confirm +6.2), coin and notification chimes. The Foley plateau of 59-64 is broken: 71.0 and 73.9.
+- **Losses:** footstep (-29.7 perc), laser (-12.5), wood tap (-16.1). These are gated noise bursts and fast sweeps that the layered recipe search expresses better. Run both modes and keep the better one.
+- **Glides helped less than expected on kill-confirm.** Its sub is a kick (230 to 48 Hz in 95 ms) but the plate shape still wins: 32 fixed modes with onsets tile the sweep. The glide pays off on lasers and in the `finds_a_late_hit_and_a_falling_sub` test, where it recovers ratio 0.50 against a true 0.40 from a rough start.
+- **What is left on kill-confirm:** the reference gates hard at 0.2 s and damped modes cannot stop. Next step: a `release=` (gate) on `modes()` with a differentiable stop time.
+- **WASM:** `--mode bank` runs in the browser (`sona_reverse_mode(.., 4)`): sword clash in 7.0 s at effort 0.05 (opt-level `z`), perceptual 73.4.
+
+Reproduce: `$env:CARGO_PROFILE_BENCH_OPT_LEVEL=3; $env:SONA_DECOMPILER_THREADS=8; cargo bench --bench ddsp -- bankmode effort=0.1`.

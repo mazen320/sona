@@ -387,6 +387,43 @@ fn bank_bench() {
     }
 }
 
+/// `--mode bank` (printed `modes()` / `voice()` / `texture()`) against the
+/// gradient decompiler, on the decompile set plus a sung vowel and a plate.
+/// Both scores are of the rendered `.sona` script.
+fn bankmode_bench() {
+    let effort = std::env::args().find_map(|a| a.strip_prefix("effort=").and_then(|v| v.parse().ok())).unwrap_or(0.1);
+    let only = std::env::args().find_map(|a| a.strip_prefix("only=").map(str::to_string));
+    let mut all = sounds();
+    all.push(("sfx-sword-clash".into(), render(sona::presets::PRESETS.iter().find(|p| p.name == "sfx-sword-clash").unwrap().code, SR, &[]).unwrap()));
+    all.push(("sung vowel".into(), sung()));
+    all.push(("plate".into(), plate()));
+    let (mut a, mut b, mut n) = ([0.0; 3], [0.0; 3], 0.0);
+    for (name, audio) in all.iter().filter(|s| only.as_ref().is_none_or(|o| s.0.contains(o.as_str()))) {
+        let t = Target::new(audio.clone()).unwrap();
+        let clock = Instant::now();
+        let d = decompile_with(&t, Engine::Gradient, effort, false).unwrap();
+        let ds = clock.elapsed().as_secs_f64();
+        let dc = sona::analysis::compare(&t.audio, &d.audio);
+        let clock = Instant::now();
+        let f = sona::decompile::bank::decompile(audio, effort).unwrap();
+        let fs = clock.elapsed().as_secs_f64();
+        let fc = sona::analysis::compare(&f.reference, &f.audio);
+        let qa = sona::analysis::analyze(&f.audio);
+        println!(
+            "{name:18} ddsp {ds:5.1}s p{:5.1} o{:5.1} | bank {fs:5.1}s p{:5.1} o{:5.1} clip {} hf {:.3} [{}]",
+            dc.perceptual_match_pct, dc.overall_match_pct, fc.perceptual_match_pct, fc.overall_match_pct, qa.clipping_samples, qa.hf_diff_max, f.model
+        );
+        for (s, v) in a.iter_mut().zip([ds, dc.perceptual_match_pct, dc.overall_match_pct]) {
+            *s += v;
+        }
+        for (s, v) in b.iter_mut().zip([fs, fc.perceptual_match_pct, fc.overall_match_pct]) {
+            *s += v;
+        }
+        n += 1.0;
+    }
+    println!("mean ddsp {:.1}s p{:.1} o{:.1} | bank {:.1}s p{:.1} o{:.1}", a[0] / n, a[1] / n, a[2] / n, b[0] / n, b[1] / n, b[2] / n);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let want = |s: &str| args.iter().any(|a| a == s);
@@ -407,6 +444,9 @@ fn main() {
     }
     if want("refine") {
         refine_bench();
+    }
+    if want("bankmode") {
+        bankmode_bench();
     }
     if want("decompile") {
         decompile_bench();

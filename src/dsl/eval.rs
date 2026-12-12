@@ -364,6 +364,176 @@ fn eval_binary(
     }
 }
 
+/// Numbers separated by `sep`, ignoring unit suffixes such as `Hz` or `dB`.
+fn knot_list(s: &str, sep: char) -> Vec<f64> {
+    s.split(sep)
+        .map(|t| t.trim().trim_end_matches(|c: char| c.is_ascii_alphabetic()).trim())
+        .filter(|t| !t.is_empty())
+        .filter_map(|t| t.parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+        .collect()
+}
+
+fn db_list(s: &str, sep: char) -> Vec<f64> {
+    knot_list(s, sep).into_iter().map(db_to_linear).collect()
+}
+
+fn eval_voice(ctx: &mut EvalContext, ea: &EvalArgs, sr: u32, frames: usize) -> Result<Value, String> {
+    use crate::dsp::shaped::{self, Formant, Pitch, VoiceSpec};
+    let pitch = match ea.get(0, &["pitch", "freq", "note", "f0"]) {
+        Some((Value::String(s), sp)) if s.contains('>') || s.contains(',') => {
+            let k = knot_list(&s.replace(',', ">"), '>');
+            if k.is_empty() {
+                return Err(format!("Line {}, col {}: voice() pitch knots must look like \"220>230>210\"", sp.line, sp.col));
+            }
+            Pitch::Knots(k)
+        }
+        Some((v, sp)) => match ctx.to_curve(v, *sp)? {
+            ModCurve::Constant(hz) => Pitch::Knots(vec![hz]),
+            c => Pitch::Curve(c),
+        },
+        None => Pitch::Knots(vec![220.0]),
+    };
+    let text = |names: &[&str]| match ea.get_named(names) {
+        Some((Value::String(s), _)) => Some(s.clone()),
+        _ => None,
+    };
+    let number = |names: &[&str], default: f64| -> Result<f64, String> {
+        match ea.get_named(names) {
+            Some((v, sp)) => Ok(ctx.to_num(v, *sp)?.0),
+            None => Ok(default),
+        }
+    };
+    let seconds = |names: &[&str]| -> Result<Option<f64>, String> {
+        match ea.get_named(names) {
+            Some((v, sp)) => {
+                let (n, u) = ctx.to_num(v, *sp)?;
+                Ok(Some(ctx.to_seconds(n, u)))
+            }
+            None => Ok(None),
+        }
+    };
+    let spec_text = text(&["formants", "vowel"]).unwrap_or_else(|| "a".to_string());
+    let mut formants: Vec<Formant> = match shaped::vowel(spec_text.trim()) {
+        Some(table) => table.iter().map(|&(hz, width, db)| Formant { hz: vec![hz], width, gain: db_to_linear(db) }).collect(),
+        None => spec_text
+            .split(',')
+            .map(|f| knot_list(f, '>'))
+            .filter(|k| !k.is_empty())
+            .map(|hz| {
+                let mean = hz.iter().sum::<f64>() / hz.len() as f64;
+                Formant { hz, width: 40.0 + 0.04 * mean, gain: 1.0 }
+            })
+            .collect(),
+    };
+    if formants.is_empty() {
+        return Err("voice(): formants must be a vowel (a, e, i, o, u) or Hz like \"520>700, 1500, 2500\"".to_string());
+    }
+    if let Some(w) = text(&["widths", "bandwidths"]) {
+        for (f, w) in formants.iter_mut().zip(knot_list(&w, ',')) {
+            f.width = w.max(1.0);
+        }
+    }
+    if let Some(g) = text(&["gains"]) {
+        for (f, g) in formants.iter_mut().zip(db_list(&g, ',')) {
+            f.gain = g;
+        }
+    }
+    let level = match text(&["level", "levels", "contour"]) {
+        Some(l) => db_list(&l.replace(',', ">"), '>'),
+        None => vec![1.0],
+    };
+    let spec = VoiceSpec {
+        pitch,
+        level: if level.is_empty() { vec![1.0] } else { level },
+        formants,
+        tilt: number(&["tilt"], 0.6)?.clamp(-1.0, 4.0),
+        tune: number(&["tune", "transpose"], 1.0)?.clamp(0.05, 20.0),
+    };
+    let (attack, decay) = (seconds(&["attack"])?, seconds(&["decay"])?);
+    let mut out = shaped::voice(sr, frames, &spec);
+    let breath = number(&["breath", "air", "noise"], 0.0)?.clamp(0.0, 4.0);
+    if breath > 0.0 {
+        let air = shaped::breath(sr, frames, &spec.formants, &mut ctx.rng);
+        let level: Vec<f64> = spec.level.iter().map(|v| v.max(1e-5).ln()).collect();
+        for (i, (o, a)) in out.iter_mut().zip(air).enumerate() {
+            *o += breath * a * shaped::interp(&level, i, frames).exp();
+        }
+    }
+    shape_tail(&mut out, sr, attack, decay);
+    Ok(Value::Audio(AudioBuffer::from_mono(sr, out.into_iter().map(|v| v as f32).collect())))
+}
+
+/// Optional linear attack and exponential decay (time to fall 40 dB).
+fn shape_tail(out: &mut [f64], sr: u32, attack: Option<f64>, decay: Option<f64>) {
+    let sr = sr as f64;
+    let rise = attack.map_or(0.0, |a| a.max(0.0) * sr);
+    let fall = decay.map(|d| (-4.6 / (d.max(0.001) * sr)).exp());
+    let mut env = 1.0;
+    for (i, o) in out.iter_mut().enumerate() {
+        if rise > 0.0 && (i as f64) < rise {
+            *o *= i as f64 / rise;
+        }
+        if let Some(k) = fall {
+            *o *= env;
+            env *= k;
+        }
+    }
+}
+
+fn eval_texture(ctx: &mut EvalContext, ea: &EvalArgs, sr: u32, frames: usize) -> Result<Value, String> {
+    use crate::dsp::shaped;
+    let mut gains: Vec<Vec<f64>> = match ea.get(0, &["bands", "gains"]) {
+        Some((Value::String(s), _)) => s.split(',').map(|b| db_list(b, '>')).filter(|b| !b.is_empty()).take(32).collect(),
+        Some((v, sp)) => vec![vec![1.0]; (ctx.to_num(v, *sp)?.0.round() as usize).clamp(1, 32)],
+        None => vec![vec![1.0]; 8],
+    };
+    if gains.is_empty() {
+        gains = vec![vec![1.0]; 8];
+    }
+    // Colour tilts the bands in dB per octave around 1 kHz.
+    let color = match ea.get_named(&["color", "colour", "tilt"]) {
+        Some((Value::String(s), sp)) => match s.to_ascii_lowercase().as_str() {
+            "white" => 0.0,
+            "pink" => -3.0,
+            "brown" | "red" => -6.0,
+            "blue" => 3.0,
+            "violet" | "purple" => 6.0,
+            other => {
+                return Err(format!(
+                    "Line {}, col {}: texture color '{other}' should be white, pink, brown, blue, violet or dB/octave",
+                    sp.line, sp.col
+                ));
+            }
+        },
+        Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+        None => 0.0,
+    };
+    let count = gains.len();
+    if color != 0.0 {
+        for (b, g) in gains.iter_mut().enumerate() {
+            let tilt = db_to_linear(color * (shaped::band_hz(b, count, sr as f64) / 1000.0).log2());
+            g.iter_mut().for_each(|v| *v *= tilt);
+        }
+    }
+    let seed = match ea.get_named(&["seed"]) {
+        Some((v, sp)) => ctx.to_num(v, *sp)?.0.max(0.0) as u64,
+        None => ctx.rng.next_u64(),
+    };
+    let seconds = |names: &[&str]| -> Result<Option<f64>, String> {
+        match ea.get_named(names) {
+            Some((v, sp)) => {
+                let (n, u) = ctx.to_num(v, *sp)?;
+                Ok(Some(ctx.to_seconds(n, u)))
+            }
+            None => Ok(None),
+        }
+    };
+    let mut out = shaped::texture(sr, frames, &gains, seed);
+    shape_tail(&mut out, sr, seconds(&["attack"])?, seconds(&["decay"])?);
+    Ok(Value::Audio(AudioBuffer::from_mono(sr, out.into_iter().map(|v| v as f32).collect())))
+}
+
 fn resolve_frames(ctx: &EvalContext, ea: &EvalArgs, span: Span) -> Result<usize, String> {
     let (seconds, span) = if let Some((v, sp)) = ea.named.get("dur").or_else(|| ea.named.get("duration")) {
         let (n, u) = ctx.to_num(v, *sp)?;
@@ -731,7 +901,25 @@ fn eval_call(ctx: &mut EvalContext, name: &str, ea: &EvalArgs, span: Span) -> Re
                 })
                 .collect();
 
-            Ok(Value::Audio(generators::modes_bank(
+            let seconds = |names: &[&str], default: f64| -> Result<f64, String> {
+                match ea.get_named(names) {
+                    Some((v, sp)) => {
+                        let (n, u) = ctx.to_num(v, *sp)?;
+                        Ok(ctx.to_seconds(n, u))
+                    }
+                    None => Ok(default),
+                }
+            };
+            let glide = generators::Glide {
+                onset: seconds(&["onset", "delay", "at"], 0.0)?,
+                ratio: match ea.get_named(&["glide", "end_ratio", "bend"]) {
+                    Some((v, sp)) => ctx.to_num(v, *sp)?.0,
+                    None => 1.0,
+                },
+                time: seconds(&["glide_time", "glide_tau"], 0.25 * ctx.duration_sec.max(0.01))?,
+            };
+
+            Ok(Value::Audio(generators::modes_bank_glide(
                 sr,
                 frames,
                 base_hz,
@@ -739,8 +927,11 @@ fn eval_call(ctx: &mut EvalContext, name: &str, ea: &EvalArgs, span: Span) -> Re
                 attack_sec,
                 decay_scale,
                 spread,
+                glide,
             )))
         }
+        "voice" | "vox" => eval_voice(ctx, ea, sr, frames),
+        "texture" | "foley_noise" => eval_texture(ctx, ea, sr, frames),
         "partials" | "sms" => {
             let spec = match ea.get(0, &["spec", "tracks", "data"]) {
                 Some((Value::String(s), _)) => s.clone(),

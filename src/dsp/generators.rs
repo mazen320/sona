@@ -1117,6 +1117,39 @@ pub fn modes_bank(
     decay_scale: f64,
     spread: f64,
 ) -> AudioBuffer {
+    modes_bank_glide(sample_rate, frames, base_hz, mode_specs, attack_sec, decay_scale, spread, Glide::default())
+}
+
+/// When a `modes()` bank starts and how its pitch moves.
+#[derive(Debug, Clone, Copy)]
+pub struct Glide {
+    /// Silence before the strike, in seconds.
+    pub onset: f64,
+    /// Pitch multiplier approached over time (1 = fixed pitch).
+    pub ratio: f64,
+    /// Time constant of the approach, in seconds.
+    pub time: f64,
+}
+
+impl Default for Glide {
+    fn default() -> Self {
+        Glide { onset: 0.0, ratio: 1.0, time: 0.1 }
+    }
+}
+
+/// Pitch multiplier of a gliding mode `j` samples after its onset:
+/// `ratio^(1 - e^(-t / time))`, the same curve `ddsp::bank` differentiates.
+#[allow(clippy::too_many_arguments)]
+pub fn modes_bank_glide(
+    sample_rate: u32,
+    frames: usize,
+    base_hz: f64,
+    mode_specs: &[(f64, f64, f64)],
+    attack_sec: f64,
+    decay_scale: f64,
+    spread: f64,
+    glide: Glide,
+) -> AudioBuffer {
     let mut left = vec![0.0f64; frames];
     let mut right = vec![0.0f64; frames];
     let sr = sample_rate as f64;
@@ -1124,10 +1157,15 @@ pub fn modes_bank(
     let attack_frames = (attack_sec.max(0.0) * sr).round() as usize;
     let spread = spread.clamp(0.0, 1.0);
 
+    let onset = ((glide.onset.max(0.0) * sr).round() as usize).min(frames);
+    let ln_ratio = if glide.ratio.is_finite() && glide.ratio > 0.0 { glide.ratio.clamp(0.05, 20.0).ln() } else { 0.0 };
+    let gliding = ln_ratio.abs() > 1e-9;
+    let fall = (-1.0 / (glide.time.clamp(1e-4, 30.0) * sr)).exp();
+
     let mut active_gain = 0.0f64;
     for (idx, &(ratio, decay_s, amp)) in mode_specs.iter().enumerate() {
         let hz = base_hz * ratio;
-        if !hz.is_finite() || hz <= 1.0 || hz >= nyquist || !amp.is_finite() || amp.abs() <= 1e-9 {
+        if !hz.is_finite() || hz <= 1.0 || hz * ln_ratio.exp().max(1.0) >= nyquist || !amp.is_finite() || amp.abs() <= 1e-9 {
             continue;
         }
         let tau = (decay_s * decay_scale).clamp(0.004, 15.0);
@@ -1152,14 +1190,24 @@ pub fn modes_bank(
         let mut s_re = 1.0f64;
         let mut s_im = 0.0f64;
         let mut env = 1.0f64;
+        let (mut phase, mut settle) = (0.0f64, 1.0f64);
         active_gain += amp.abs();
 
-        for i in 0..frames {
-            let atk = if attack_frames > 0 && i < attack_frames {
-                i as f64 / attack_frames as f64
+        for (j, i) in (onset..frames).enumerate() {
+            let atk = if attack_frames > 0 && j < attack_frames {
+                j as f64 / attack_frames as f64
             } else {
                 1.0
             };
+            if gliding {
+                let val = phase.sin() * amp * atk * env;
+                left[i] += val * gl;
+                right[i] += val * gr;
+                phase += w * (ln_ratio * (1.0 - settle)).exp();
+                settle *= fall;
+                env *= damp;
+                continue;
+            }
             let val = s_im * amp * atk * env;
             left[i] += val * gl;
             right[i] += val * gr;

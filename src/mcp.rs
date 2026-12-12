@@ -784,8 +784,8 @@ fn tools_schema() -> Json {
                         "properties",
                         Json::obj([
                             ("wav_path", Json::obj([("type", Json::str("string")), ("description", Json::str("Path to input WAV file to reverse-engineer"))])),
-                            ("mode", Json::obj([("type", Json::str("string")), ("description", Json::str("Synthesis mode: 'hifi' (default, 40-partial SMS, <=12s), 'synth' (fast classic patch), 'smart' (CMA-ES psychoacoustic decompiler -> <=15 readable lines), or 'ddsp' (experimental gradient-based DDSP decompiler)"))])),
-                            ("effort", Json::obj([("type", Json::str("number")), ("description", Json::str("Search effort for 'smart'/'ddsp' mode (0.05-2.0, default 0.20; use 0.05-0.1 for fast ddsp turnaround)"))])),
+                            ("mode", Json::obj([("type", Json::str("string")), ("description", Json::str("Synthesis mode: 'hifi' (default, 40-partial SMS, <=12s), 'synth' (fast classic patch), 'smart' (CMA-ES psychoacoustic decompiler -> <=15 readable lines), 'ddsp' (experimental gradient-based DDSP decompiler), or 'bank' (64-128 param DDSP bank -> editable modes()/voice()/texture() layers for voices, plates & Foley)"))])),
+                            ("effort", Json::obj([("type", Json::str("number")), ("description", Json::str("Search effort for 'smart'/'ddsp'/'bank' mode (0.05-2.0, default 0.20; use 0.05-0.1 for fast ddsp turnaround)"))])),
                             ("output_sona", Json::obj([("type", Json::str("string")), ("description", Json::str("Optional path to write generated .sona script"))])),
                             ("output_png", Json::obj([("type", Json::str("string")), ("description", Json::str("Optional path to save split-screen Reference vs Reconstructed PNG"))])),
                             ("max_iters", Json::obj([("type", Json::str("integer")), ("description", Json::str("Optimization budget (default 48)"))])),

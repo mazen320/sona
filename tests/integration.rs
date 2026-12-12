@@ -1113,3 +1113,100 @@ fn test_v08_agent_vision_telemetry_zoom_compare_and_verify() {
     assert!(diff_png.starts_with(b"\x89PNG\r\n\x1a\n"));
 }
 
+
+/// Strongest bin between `lo` and `hi` Hz in a 4096-point window at `at` seconds.
+fn peak_hz(buf: &AudioBuffer, at: f64, lo: f64, hi: f64) -> f64 {
+    let n = 4096;
+    let sr = buf.sample_rate as f64;
+    let start = (at * sr) as usize;
+    let mut bins: Vec<Complex> = (0..n)
+        .map(|i| {
+            let w = 0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / n as f64).cos();
+            Complex::new(w * buf.left.get(start + i).copied().unwrap_or(0.0) as f64, 0.0)
+        })
+        .collect();
+    fft_in_place(&mut bins);
+    let k = ((lo / sr * n as f64) as usize..(hi / sr * n as f64) as usize).max_by(|&a, &b| bins[a].mag().total_cmp(&bins[b].mag())).unwrap();
+    k as f64 * sr / n as f64
+}
+
+fn assert_clean(buf: &AudioBuffer, what: &str) {
+    let qa = analysis::analyze(buf);
+    assert_eq!(qa.verdict, "pass", "{what}: QA {:?}", qa.notes);
+    assert_eq!(qa.clipping_samples, 0, "{what} clips");
+    assert!(qa.hf_diff_max < 0.18, "{what}: hf_diff {}", qa.hf_diff_max);
+}
+
+#[test]
+fn test_v09_voice_texture_and_gliding_modes() {
+    let opts = RenderOptions::default();
+    let render = |code: &str| dsl::render_source(code, &opts).unwrap_or_else(|e| panic!("{e}\n{code}"));
+
+    // voice(): pitch knots, vowel formants, breath; `tune` moves pitch only.
+    let sing = |tune: f64| {
+        render(&format!(
+            "duration 800ms\nvoice(\"196>196>196\", formants=\"a\", breath=0.2, attack=30ms, decay=1.2s, tune={tune}) |> normalize(-14LUFS) |> limit(-1.2dB)"
+        ))
+    };
+    let (low, high) = (sing(1.0), sing(2.0));
+    assert_clean(&low, "voice");
+    assert!((peak_hz(&low, 0.2, 150.0, 260.0) - 196.0).abs() < 12.0);
+    assert!((peak_hz(&high, 0.2, 300.0, 500.0) - 392.0).abs() < 12.0);
+    let curve = render("duration 600ms\nvoice(ramp(150Hz, 300Hz), formants=\"700>400, 1200>2200, 2600\", widths=\"80,90,120\", gains=\"0,-4,-10dB\", level=\"-12>0>-6dB\", tilt=0.8) |> fade(in=0ms, out=40ms) |> normalize(-14LUFS) |> limit(-1.2dB)");
+    assert_clean(&curve, "voice curve");
+    let (from, to) = (peak_hz(&curve, 0.02, 100.0, 200.0), peak_hz(&curve, 0.45, 200.0, 330.0));
+    assert!((135.0..175.0).contains(&from) && (235.0..300.0).contains(&to), "pitch curve {from} -> {to}");
+
+    // texture(): band knots, colour and decay.
+    let rain = render("duration 900ms\ntexture(bands=\"-6>-20>-40, -3>-18, 0>-12>-36, -6, -12>-30dB\", color=pink, decay=700ms, seed=7) |> normalize(-14LUFS) |> limit(-1.2dB)");
+    assert_clean(&rain, "texture");
+    let centroid = |color: &str| analysis::analyze(&render(&format!("duration 500ms\ntexture(10, color={color}, seed=3) |> normalize(-14LUFS) |> limit(-1.2dB)"))).spectral_centroid_hz;
+    assert!(centroid("brown") < centroid("white") * 0.6, "colour should tilt the bands");
+    assert!(dsl::render_source("texture(color=plaid)", &opts).is_err());
+
+    // modes(): onset delays the strike, glide bends the pitch.
+    let thump = render("duration 700ms\nmodes(150Hz, ratios=\"1\", decays=\"0.8\", glide=0.4, glide_time=60ms, onset=100ms) |> normalize(-14LUFS) |> limit(-1.2dB)");
+    assert_clean(&thump, "gliding modes");
+    let silent = thump.left[..(0.095 * 44_100.0) as usize].iter().all(|v| v.abs() < 1e-6);
+    assert!(silent, "onset must keep the start silent");
+    let (start, end) = (peak_hz(&thump, 0.1, 40.0, 400.0), peak_hz(&thump, 0.45, 40.0, 400.0));
+    assert!(start > 85.0 && (end - 60.0).abs() < 12.0, "glide {start} -> {end}");
+}
+
+#[test]
+fn test_v09_bank_decompiles_voice_and_foley_to_editable_layers() {
+    let sung = dsl::render_source(
+        r#"
+duration 700ms
+seed 9
+let src = saw(arc(150Hz, 235Hz, 170Hz, pos=0.4))
+let f1 = src |> bpf(ramp(760Hz, 300Hz), q=7)
+let f2 = src |> bpf(ramp(1180Hz, 2250Hz), q=11) |> gain(-4dB)
+let f3 = src |> bpf(2650Hz, q=14) |> gain(-9dB)
+mix(f1, f2, f3) |> env(40ms, 600ms, 0.45, 90ms) |> normalize(-16LUFS) |> limit(-1.2dB)
+"#,
+        &RenderOptions::default(),
+    )
+    .unwrap();
+    let preset = |n: &str| dsl::render_source(PRESETS.iter().find(|p| p.name == n).unwrap().code, &RenderOptions::default()).unwrap();
+    // (target, layer that must appear, floor for the perceptual match). The
+    // gradient decompiler (`--mode ddsp`, effort 0.1) scores 54 and 63 here.
+    for (name, target, layer, floor) in [("sung vowel", sung, "voice(", 72.0), ("sword clash", preset("sfx-sword-clash"), "modes(", 67.0)] {
+        let res = sona::reverse::reverse_audio(
+            &target,
+            &sona::reverse::ReverseOptions { mode: sona::reverse::ReverseMode::parse("bank").unwrap(), max_iters: 0, effort: 0.05, label: name.into() },
+        )
+        .unwrap();
+        let code = &res.code;
+        assert!(code.contains(layer) && !code.contains("partials("), "{name}:\n{code}");
+        assert!(code.contains("param tune") && code.contains("|> normalize("), "{name} not editable:\n{code}");
+        assert!(res.comparison.perceptual_match_pct >= floor, "{name}: {:.1}%\n{code}", res.comparison.perceptual_match_pct);
+        assert_clean(&res.reconstructed, name);
+        // The knob is live: retuning changes the sound and stays clean.
+        let opts = RenderOptions { vars: vec![("tune".into(), "1.5".into())], ..RenderOptions::default() };
+        let tuned = dsl::render_source(code, &opts).unwrap();
+        assert_clean(&tuned, name);
+        let moved = tuned.left.iter().zip(&res.reconstructed.left).any(|(a, b)| (a - b).abs() > 1e-3);
+        assert!(moved, "{name}: tune knob did nothing");
+    }
+}
