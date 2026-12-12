@@ -416,6 +416,8 @@
           <div id="params-list"></div>
         </div>
 
+        <section class="card" id="judge" aria-label="Judge and blind A/B"></section>
+
         <div class="metrics-grid">
           <div class="metric"><div class="metric-k">Integrated</div><div class="metric-v accent" id="m-lufs">—</div></div>
           <div class="metric"><div class="metric-k">Sample Peak</div><div class="metric-v" id="m-peak">—</div></div>
@@ -443,7 +445,9 @@
   <div style="font-size:11px;color:var(--muted)">Runs locally in native Rust DSP</div>
 </div>
 
-<script>
+<script type="module">
+import { mountJudge } from './judge.js';
+
 const state = {
   presets: [],
   activeCat: 'all',
@@ -473,6 +477,17 @@ const state = {
 const el = (id) => document.getElementById(id);
 const editor = el('code-editor');
 const gutter = el('gutter');
+const showJudge = mountJudge({
+  state, editor, insertSnippet, stopAudio, volumeFraction, downloadBlob,
+  async request(body) {
+    const response = await fetch('/api/judge', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const report = await response.json();
+    if (!response.ok) throw new Error(report.error || 'Judge failed');
+    return report;
+  },
+});
 
 function updateGutter() {
   const lines = editor.value.split('\n').length;
@@ -869,7 +884,7 @@ async function renderAndPlay(autoplay) {
     title: state.activePreset ? state.activePreset.name : 'CUSTOM PATCH',
     sample_rate: parseInt(el('sample-rate').value, 10),
     seed: parseInt(el('seed-input').value || '42', 10),
-    vars: state.paramValues,
+    vars: { ...state.paramValues },
   };
 
   try {
@@ -904,6 +919,7 @@ async function renderAndPlay(autoplay) {
     const decoded = await ensureAudioCtx().decodeAudioData(wavBytes.buffer.slice(0));
     if (job !== state.renderJob) return false;
     state.audioBuffer = decoded;
+    showJudge(body, a, decoded);
     el('time-readout').textContent = `0.00s / ${state.audioBuffer.duration.toFixed(2)}s`;
 
     if (autoplay) playFrom(0);

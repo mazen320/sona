@@ -1,5 +1,5 @@
 /**
- * Zero-dependency WebAssembly loader for `sona` (~227 KB pure-Rust audio engine).
+ * Zero-dependency WebAssembly loader for `sona` (pure-Rust audio engine).
  *
  * Usage:
  *   import { loadSona } from './sona-wasm.js';
@@ -29,7 +29,7 @@ export async function loadSona(wasmUrl = './sona.wasm') {
     instance = mod.instance;
   }
 
-  const { memory, sona_alloc, sona_free, sona_render, sona_reverse, sona_reverse_mode, sona_presets, sona_version } = instance.exports;
+  const { memory, sona_alloc, sona_free, sona_render, sona_judge, sona_reverse, sona_reverse_mode, sona_presets, sona_version } = instance.exports;
 
   function readAndFreePacked(packedBigInt) {
     const packed = BigInt(packedBigInt);
@@ -85,6 +85,14 @@ export async function loadSona(wasmUrl = './sona.wasm') {
     },
     presets() {
       return JSON.parse(readAndFreePacked(sona_presets()));
+    },
+    judge(options) {
+      const bytes = options instanceof Uint8Array ? options
+        : options instanceof ArrayBuffer ? new Uint8Array(options)
+        : encoder.encode(JSON.stringify(options));
+      const result = JSON.parse(readAndFreePacked(withBytes(bytes, sona_judge)));
+      if (result.error) throw new Error(result.error);
+      return result;
     },
     render(options) {
       const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();

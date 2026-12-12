@@ -4,6 +4,7 @@
 //!   - `sona_alloc(len) -> ptr`
 //!   - `sona_free(ptr, len)`
 //!   - `sona_render(req_ptr, req_len) -> u64`   (packed `(ptr << 32) | len` UTF-8 JSON)
+//!   - `sona_judge(req_ptr, req_len) -> u64`    (JSON render request or raw WAV -> JSON critique)
 //!   - `sona_reverse(wav_ptr, wav_len) -> u64`  (raw WAV bytes -> JSON with `.sona` code + match % + diff PNG)
 //!   - `sona_presets() -> u64`                  (packed `(ptr << 32) | len` UTF-8 JSON)
 //!   - `sona_version() -> u64`                  (packed `(ptr << 32) | len` UTF-8 string)
@@ -90,6 +91,25 @@ pub extern "C" fn sona_presets() -> u64 {
         })
         .collect();
     return_string(Json::Array(list).to_compact_string())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sona_judge(req_ptr: *const u8, req_len: usize) -> u64 {
+    let Some(bytes) = read_bytes(req_ptr, req_len) else {
+        return return_error("Invalid judge request buffer");
+    };
+    let result = if bytes.starts_with(b"RIFF") {
+        wav::decode_wav(&bytes).and_then(|audio| judge::judge_audio(&audio, "auto").map(|r| r.to_json()))
+    } else {
+        std::str::from_utf8(&bytes)
+            .map_err(|e| e.to_string())
+            .and_then(json::parse)
+            .and_then(|req| judge::request(&req))
+    };
+    match result {
+        Ok(report) => return_string(report.to_compact_string()),
+        Err(e) => return_error(e),
+    }
 }
 
 #[unsafe(no_mangle)]

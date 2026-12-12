@@ -211,7 +211,14 @@ fn test_mcp_protocol_initialize_list_and_render() {
         Some(json::Json::Array(a)) => a,
         _ => panic!("expected tools array"),
     };
-    assert_eq!(tool_arr.len(), 8);
+    assert_eq!(tool_arr.len(), 9);
+    assert!(tool_arr.iter().any(|tool| tool.get("name").and_then(json::Json::as_str) == Some("sona_judge")));
+    let judge = mcp::handle_jsonrpc_line(
+        r#"{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"sona_judge","arguments":{"preset":"ui-click","role":"ui-click"}}}"#,
+    ).unwrap();
+    let result = judge.get("result").unwrap();
+    assert_eq!(result.get("isError").and_then(json::Json::as_bool), Some(false));
+    assert!(result.to_compact_string().contains("psychoacoustic_score"));
 
     // 3. tools/call sona_render with inline PNG proof
     let render = mcp::handle_jsonrpc_line(

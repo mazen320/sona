@@ -44,6 +44,10 @@ pub(crate) struct Plan {
     pub(crate) octaves: Vec<(usize, usize)>,
 }
 
+pub(crate) fn bark(f: f32) -> f32 {
+    13.0 * (0.00076 * f).atan() + 3.5 * (f / 7500.0).powi(2).atan()
+}
+
 pub(crate) fn ear_weight(hz: f32) -> f32 {
     // A-weighting at 40% strength: quiet-ear contour without deleting sub bass.
     let f2 = hz * hz;
@@ -81,11 +85,8 @@ impl Plan {
         }
         // Loud sounds hide quieter ones nearby: roughly -10 dB per Bark towards
         // higher frequencies, -25 dB per Bark towards lower ones.
-        let bark = |oct: f32| {
-            let f = 2f32.powf(oct);
-            13.0 * (0.00076 * f).atan() + 3.5 * (f / 7500.0).powi(2).atan()
-        };
-        let slope = |i: usize, db: f32| 10f32.powf(-db * (bark(centers[i + 1]) - bark(centers[i])) / 10.0);
+        let z = |i: usize| bark(2f32.powf(centers[i]));
+        let slope = |i: usize, db: f32| 10f32.powf(-db * (z(i + 1) - z(i)) / 10.0);
         let mask_up = (0..band_count).map(|k| if k == 0 { 0.0 } else { slope(k - 1, 10.0) }).collect();
         let mask_down = (0..band_count).map(|k| if k + 1 == band_count { 0.0 } else { slope(k, 25.0) }).collect();
         let octaves = (0..OCTAVES)
@@ -122,7 +123,7 @@ impl Plan {
         }
     }
 
-    fn fft(&self, re: &mut [f32], im: &mut [f32]) {
+    pub(crate) fn fft(&self, re: &mut [f32], im: &mut [f32]) {
         let n = self.n;
         for i in 0..n {
             let j = self.rev[i] as usize;

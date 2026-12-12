@@ -389,6 +389,8 @@
           <img id="proof-img" alt="Acoustic spectrogram and waveform proof" />
         </div>
 
+        <section class="card" id="judge" aria-label="Judge and blind A/B"></section>
+
         <div class="metrics-grid">
           <div class="metric"><div class="metric-k">Integrated</div><div class="metric-v accent" id="m-lufs">—</div></div>
           <div class="metric"><div class="metric-k">Sample Peak</div><div class="metric-v" id="m-peak">—</div></div>
@@ -414,6 +416,7 @@
 
 <script type="module">
 import { loadSona } from './sona-wasm.js';
+import { mountJudge } from './judge.js';
 
 const state = {
   sona: null,
@@ -444,6 +447,10 @@ const state = {
 const el = (id) => document.getElementById(id);
 const editor = el('code-editor');
 const gutter = el('gutter');
+const showJudge = mountJudge({
+  state, editor, insertSnippet, stopAudio, volumeFraction, downloadBlob,
+  request: body => state.sona.judge(body),
+});
 
 function updateGutter() {
   const lines = editor.value.split('\n').length;
@@ -906,13 +913,14 @@ async function renderAndPlay(autoplay) {
   if (!state.sona) return false;
   const status = el('status-msg');
   const job = ++state.renderJob;
-  const data = state.sona.render({
+  const body = {
     code: editor.value,
     title: state.activePreset ? state.activePreset.name : 'CUSTOM PATCH',
     sample_rate: parseInt(el('sample-rate').value, 10),
     seed: parseInt(el('seed-input').value || '42', 10),
-    vars: state.paramValues,
-  });
+    vars: { ...state.paramValues },
+  };
+  const data = state.sona.render(body);
 
   if (data.error) {
     status.className = 'status-err';
@@ -937,6 +945,7 @@ async function renderAndPlay(autoplay) {
   const decoded = await ensureAudioCtx().decodeAudioData(wavBytes.buffer.slice(0));
   if (job !== state.renderJob) return false; // a newer render superseded this one
   state.audioBuffer = decoded;
+  showJudge(body, a, decoded);
   el('time-readout').textContent = `0.00s / ${state.audioBuffer.duration.toFixed(2)}s`;
 
   if (autoplay) playFrom(0);

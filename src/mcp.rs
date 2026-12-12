@@ -1,5 +1,5 @@
 //! Pure-Rust Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio.
-//! Exposes `sona_render`, `sona_inspect`, `sona_compare`, `sona_reverse`, `sona_presets`, `sona_validate`, `sona_dsl_reference`.
+//! Exposes `sona_render`, `sona_inspect`, `sona_judge`, `sona_compare`, `sona_reverse`, `sona_fit_machine`, `sona_presets`, `sona_validate`, `sona_dsl_reference`.
 
 use std::fs;
 use std::io::{self, BufRead, Write};
@@ -139,6 +139,10 @@ fn call_tool(name: &str, args: &Json) -> Json {
     match name {
         "sona_render" => tool_render(args),
         "sona_inspect" => tool_inspect(args),
+        "sona_judge" => match tool_judge(args) {
+            Ok(report) => tool_text(&report.to_compact_string(), false),
+            Err(err) => tool_text(&err, true),
+        },
         "sona_compare" => tool_compare(args),
         "sona_reverse" => tool_reverse(args),
         "sona_fit_machine" => tool_fit_machine(args),
@@ -147,6 +151,22 @@ fn call_tool(name: &str, args: &Json) -> Json {
         "sona_dsl_reference" => tool_text(dsl::dsl_reference(), false),
         _ => tool_text(&format!("Unknown tool '{}'", name), true),
     }
+}
+
+fn tool_judge(args: &Json) -> Result<Json, String> {
+    use crate::judge;
+    let arg = |name| args.get(name).and_then(Json::as_str);
+    let role = arg("role").unwrap_or("auto");
+    let report = if let Some(path) = arg("wav_path") {
+        judge::files::input(path, role)?
+    } else {
+        let code = match arg("preset") {
+            Some(preset) => find_preset(preset).ok_or("Unknown preset")?.code,
+            None => arg("code").ok_or("Provide wav_path, preset or code")?,
+        };
+        judge::judge_source(code, &RenderOptions::default(), role)?
+    };
+    Ok(judge::files::finish(report, arg("ref"), arg("taste"))?.to_json())
 }
 
 fn tool_render(args: &Json) -> Json {
@@ -690,6 +710,21 @@ fn rpc_error(id: Json, code: i64, message: &str) -> Json {
 
 fn tools_schema() -> Json {
     Json::arr([
+        Json::obj([
+            ("name", Json::str("sona_judge")),
+            ("description", Json::str("Judge a WAV path, preset or .sona code. Returns separate technical, psychoacoustic, role and optional reference/taste scores, with timestamped defects and DSL fixes. Only scripts support the 2x alias estimate.")),
+            ("inputSchema", Json::obj([
+                ("type", Json::str("object")),
+                ("properties", Json::obj([
+                    ("code", Json::obj([("type", Json::str("string"))])),
+                    ("preset", Json::obj([("type", Json::str("string"))])),
+                    ("wav_path", Json::obj([("type", Json::str("string"))])),
+                    ("role", Json::obj([("type", Json::str("string")), ("enum", Json::arr(crate::judge::ROLES.map(Json::str)))])),
+                    ("ref", Json::obj([("type", Json::str("string")), ("description", Json::str("Approved WAV or directory path"))])),
+                    ("taste", Json::obj([("type", Json::str("string")), ("description", Json::str("Taste JSON profile path"))])),
+                ])),
+            ])),
+        ]),
         Json::obj([
             ("name", Json::str("sona_render")),
             (

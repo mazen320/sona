@@ -36,6 +36,7 @@ fn run(args: &[String]) -> Result<(), String> {
     match args[0].as_str() {
         "render" => cmd_render(&args[1..]),
         "inspect" => cmd_inspect(&args[1..]),
+        "judge" => cmd_judge(&args[1..]),
         "compare" => cmd_compare(&args[1..]),
         "reverse" => cmd_reverse(&args[1..]),
         "fit" => cmd_fit(&args[1..]),
@@ -64,6 +65,56 @@ fn run(args: &[String]) -> Result<(), String> {
             other
         )),
     }
+}
+
+fn cmd_judge(args: &[String]) -> Result<(), String> {
+    use sona::judge::files;
+    let mut input = None;
+    let mut role = "auto";
+    let (mut reference, mut taste, mut ab, mut pick) = (None, None, None, None);
+    let mut json = false;
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        let mut value = || {
+            args.next()
+                .filter(|v| !v.starts_with("--"))
+                .ok_or_else(|| format!("Missing value for {arg}"))
+        };
+        match arg {
+            "--json" => json = true,
+            "--role" => role = value()?,
+            "--ref" => reference = Some(value()?),
+            "--taste" => taste = Some(value()?),
+            "--ab" => ab = Some((value()?, value()?)),
+            "--pick" => pick = Some(value()?),
+            path if !path.starts_with('-') && input.is_none() => input = Some(path),
+            _ => return Err(format!("Unexpected judge argument: {arg}")),
+        }
+    }
+    if let Some((a, b)) = ab {
+        if input.is_some() || reference.is_some() || role != "auto" {
+            return Err("--ab accepts only --pick, --taste and --json".into());
+        }
+        let stats = files::record(
+            a,
+            b,
+            pick.ok_or("--ab needs --pick a|b")?,
+            taste.ok_or("--ab needs --taste <profile.json>")?,
+        )?;
+        println!("{}", stats.to_pretty_string());
+        return Ok(());
+    }
+    if pick.is_some() {
+        return Err("--pick requires --ab".into());
+    }
+    let report = files::input(input.ok_or("Expected <file.wav|file.sona> or --ab")?, role)?;
+    let result = files::finish(report, reference, taste)?;
+    if json {
+        println!("{}", result.to_json().to_pretty_string());
+    } else {
+        println!("{result}");
+    }
+    Ok(())
 }
 
 fn cmd_render(args: &[String]) -> Result<(), String> {
@@ -1171,6 +1222,8 @@ USAGE:
   sona fit --soft <soft.wav...> [--hard <hard.wav...>] [-o machine.sona] [--wav preview.wav] [--name label] [--json]
   sona mutate <patch.sona> [--count 6] [-o out_dir] [--png]
   sona inspect <file.wav> [--from 0ms] [--to 500ms] [--verify rules] [--png proof.png] [--json]
+  sona judge <file.wav|file.sona> [--role auto|ui-click|kick|snare|sfx-impact|pad|voice|music] [--ref wav-or-dir] [--taste taste.json] [--json]
+  sona judge --ab <a.wav> <b.wav> --pick a|b --taste taste.json [--json]
   sona compare <reference.wav> <candidate.wav> [--from 0ms] [--to 500ms] [--png diff.png] [--json]
   sona presets [NAME | --json]
   sona check <file.sona>

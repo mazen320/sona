@@ -132,6 +132,20 @@ sona render bowl.sona --var force=0.5 -o predicted_medium.wav   # unseen strike 
 sona render bowl.sona --var force=1.2 --var damping=2.0 -o damped_hard.wav
 ```
 
+### Listening cues, reference packs & taste (`sona judge`)
+
+```bash
+sona judge click.sona --role ui-click --ref approved/ --json
+sona judge --ab a.wav b.wav --pick b --taste taste.json
+sona judge candidate.wav --taste taste.json
+```
+
+- `technical_ok` means the existing QA verdict is `pass`. The separate **0–100** perceptual and role scores are heuristics. Choose `auto` (default), `ui-click`, `kick`, `snare`, `sfx-impact`, `pad`, `voice` or `music`. Intentional grit, sub and sustained pitches can trigger flags. Listen before applying a suggested pipe before mastering.
+- `--json` includes representative time windows, Bark-weighted sharpness (acum-like, not calibrated SPL), partial-beat roughness at 15–300 Hz, sustained 2–5 kHz excess, sub/box energy, low/mid/high mono losses, envelope, ringing and comb spacing. A script also gets a **2×** render with FIR decimation. `aliasing_db` estimates excess high-band lines supported by folded images relative to total power. Random or rate-dependent DSP can differ. WAVs and scripts that exceed 2× renderer limits report `null` with a reason, not zero aliasing.
+- `--ref` takes one WAV or a directory of WAVs. Fit uses median and median absolute deviation across acoustic features, 24 Bark bands and three modulation bands. `reference.feature_z` is signed (positive = more than the reference); `reference.fixes` gives suggested edits.
+- In either Studio, **Pin render**, change a macro or preset and render again. Listen to the shuffled, loudness-matched A/B pair and pick one. Picks stay in browser storage; **Export taste** saves a CLI-compatible profile. For clips over six seconds click **Analyze**. The browser API is `sona.judge({ code, role, taste })` or `sona.judge(wavBytes)`; local Studio also accepts `POST /api/judge` with the JSON request.
+- CLI `--ab` logs an already auditioned choice; it does not play audio. Profiles contain feature pairs and picks, not audio. A regularized Bradley–Terry fit reports training accuracy and, from six pairs, leave-one-out accuracy (fractions, ties count half). `taste_score` is the predicted preference percentage against the profile's mean feature vector. Drivers are signed log-odds contributions, not universal quality judgments.
+
 ### Single-Clip Audio → Code (`sona reverse`)
 
 `sona reverse` takes a short WAV and turns it into editable `.sona` code in five modes:
@@ -186,6 +200,7 @@ Exposed MCP tools:
 - `sona_fit_machine` — **Sound Machine compiler**: fits soft/hard strike WAV takes into a `<25`-line editable physical `.sona` script (`force`/`damping`/`size`/`room`) + returns preview QA
 - `sona_reverse` — **experimental Audio → Code**: approximates a short WAV as editable `.sona` code + returns a similarity score and an inline split-screen Reference vs Reconstructed PNG
 - `sona_inspect` — analyzes any WAV file on disk + optional visual proof PNG
+- `sona_judge` — critiques `code`, `preset` or `wav_path` with optional `role`, `ref` and `taste` paths
 - `sona_compare` — compares a candidate WAV or inline `.sona` script against a reference WAV/preset (similarity score, loudness/brightness deltas, and DSP tuning hints)
 - `sona_presets` — lists all 28 presets or returns full `.sona` source
 - `sona_validate` — fast syntax + semantic dry-run validation
@@ -262,6 +277,7 @@ src/
 │   └── fft.rs         # Radix-2 Cooley-Tukey FFT & STFT frames
 ├── dsl/               # Lexer, depth-guarded parser, param directives, memory-bounded evaluator
 ├── analysis.rs        # ITU-R BS.1770 LUFS, 6-band FFT, 32x40 2D STFT + Bark perceptual comparison & QA verdict
+├── judge.rs + judge/  # Listening cues, role priors, reference packs and blind taste learning
 ├── decompile/         # Psychoacoustic scorer (3-res STFT + Bark masking + onset flux), CMA-ES Audio Decompiler (`--mode smart`) & DDSP bank decompiler (`--mode bank`)
 ├── ddsp/              # Pure-Rust differentiable DSP: spectral-loss adjoints, Recipe twin, 128-param modes/glides/voice/texture bank
 ├── machine.rs         # Multi-take physical Sound Machine fitter (`sona fit` -> <25-line .sona)
@@ -270,7 +286,7 @@ src/
 ├── png.rs             # Pure-Rust compressed PNG + Inferno spectrogram & split-screen compare HUD
 ├── wav.rs             # Overflow-safe PCM16, Float32, Float64 & WAVE_FORMAT_EXTENSIBLE codec
 ├── presets.rs         # 28 curated SFX, UI, Game, Music & Ambient .sona presets
-├── mcp.rs             # JSON-RPC 2.0 MCP stdio server (8 tools + inline PNG proofs)
+├── mcp.rs             # JSON-RPC 2.0 MCP stdio server (9 tools + inline PNG proofs)
 └── studio_server.rs   # Pure-Rust HTTP server + embedded studio/index.html
 crates/sona-wasm/      # Zero-dep WebAssembly target (web/index.html + web/demo.html)
 ```

@@ -8,6 +8,7 @@ pub mod decompile;
 pub mod dsl;
 pub mod dsp;
 pub mod json;
+pub mod judge;
 pub mod machine;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod mcp;

@@ -1,5 +1,5 @@
 //! Pure-Rust local HTTP server serving the embedded interactive `sona` Web Studio
-//! and live JSON render API (`POST /api/render`, `GET /api/presets`, `GET /api/health`).
+//! and live JSON render API (`POST /api/render`, `POST /api/judge`, `GET /api/presets`, `GET /api/health`).
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -79,6 +79,9 @@ fn handle_connection(mut stream: TcpStream) -> Result<(), String> {
         ("GET", "/") | ("GET", "/index.html") => {
             write_response(&mut stream, "200 OK", "text/html; charset=utf-8", STUDIO_HTML.as_bytes())
         }
+        ("GET", "/judge.js") => write_response(
+            &mut stream, "200 OK", "text/javascript; charset=utf-8", include_bytes!("../web/judge.js"),
+        ),
         ("GET", "/api/health") => {
             let payload = Json::obj([
                 ("status", Json::str("ok")),
@@ -107,6 +110,17 @@ fn handle_connection(mut stream: TcpStream) -> Result<(), String> {
             write_response(&mut stream, "200 OK", "application/json", payload.as_bytes())
         }
         ("POST", "/api/render") => handle_api_render(&mut stream, &body),
+        ("POST", "/api/judge") => {
+            let result = std::str::from_utf8(&body)
+                .map_err(|e| e.to_string())
+                .and_then(json::parse)
+                .and_then(|req| crate::judge::request(&req));
+            let (status, response) = match result {
+                Ok(report) => ("200 OK", report),
+                Err(e) => ("422 Unprocessable Entity", Json::obj([("error", Json::str(e))])),
+            };
+            write_response(&mut stream, status, "application/json", response.to_compact_string().as_bytes())
+        }
         ("POST", "/api/reverse") => handle_api_reverse(&mut stream, &body, query),
         ("OPTIONS", _) => write_response(&mut stream, "204 No Content", "text/plain", b""),
         _ => write_response(&mut stream, "404 Not Found", "text/plain", b"Not Found"),
