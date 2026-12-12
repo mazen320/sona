@@ -114,7 +114,7 @@ export async function loadSona(wasmUrl = './sona.wasm') {
       const ptr = sona_alloc(bytes.length);
       if (!ptr) throw new Error('WASM alloc failed');
       new Uint8Array(memory.buffer, ptr, bytes.length).set(bytes);
-      const flag = mode === 'bank' ? 4 : mode === 'ddsp' ? 3 : mode === 'ddsp-direct' ? 2 : mode === 'synth' ? 1 : 0;
+      const flag = mode === 'auto' ? 5 : mode === 'bank' ? 4 : mode === 'ddsp' ? 3 : mode === 'ddsp-direct' ? 2 : mode === 'synth' ? 1 : 0;
       const packed = sona_reverse_mode ? sona_reverse_mode(ptr, bytes.length, flag) : sona_reverse(ptr, bytes.length);
       sona_free(ptr, bytes.length);
       const jsonStr = readAndFreePacked(packed);

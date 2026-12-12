@@ -534,6 +534,27 @@ fn eval_texture(ctx: &mut EvalContext, ea: &EvalArgs, sr: u32, frames: usize) ->
     Ok(Value::Audio(AudioBuffer::from_mono(sr, out.into_iter().map(|v| v as f32).collect())))
 }
 
+fn gated(ctx: &EvalContext, ea: &EvalArgs, mut value: Value) -> Result<Value, String> {
+    if let (Value::Audio(buf), Some((v, span))) = (&mut value, ea.get_named(&["gate"])) {
+        let (n, u) = ctx.to_num(v, *span)?;
+        let gate = ctx.to_seconds(n, u).max(0.0);
+        let release = match ea.get_named(&["release"]) {
+            Some((v, sp)) => {
+                let (n, u) = ctx.to_num(v, *sp)?;
+                ctx.to_seconds(n, u)
+            }
+            None => 0.015,
+        };
+        let sr = buf.sample_rate as f64;
+        for i in (gate * sr) as usize..buf.len() {
+            let a = crate::dsp::shaped::cutoff(i as f64 / sr, gate, release).0 as f32;
+            buf.left[i] *= a;
+            buf.right[i] *= a;
+        }
+    }
+    Ok(value)
+}
+
 fn resolve_frames(ctx: &EvalContext, ea: &EvalArgs, span: Span) -> Result<usize, String> {
     let (seconds, span) = if let Some((v, sp)) = ea.named.get("dur").or_else(|| ea.named.get("duration")) {
         let (n, u) = ctx.to_num(v, *sp)?;
@@ -649,6 +670,29 @@ fn eval_call(ctx: &mut EvalContext, name: &str, ea: &EvalArgs, span: Span) -> Re
                     sr, frames, 440.0, ratio, index, mod_decay,
                 ))),
             }
+        }
+        "pipe" | "waveguide" => {
+            let hz = match ea.get(0, &["freq", "note", "f"]) {
+                Some((v, sp)) => ctx.to_hz(v, *sp)?,
+                None => 440.0,
+            };
+            let number = |i, name: &str, default| -> Result<f64, String> {
+                match ea.get(i, &[name]) {
+                    Some((v, sp)) => Ok(ctx.to_num(v, *sp)?.0),
+                    None => Ok(default),
+                }
+            };
+            let decay = match ea.get(5, &["decay"]) {
+                Some((v, sp)) => {
+                    let (n, u) = ctx.to_num(v, *sp)?;
+                    ctx.to_seconds(n, u)
+                }
+                None => 1.5,
+            };
+            Ok(Value::Audio(generators::pipe(
+                sr, frames, hz, number(1, "breath", 0.12)?, number(2, "jet", 0.45)?,
+                number(3, "bright", 0.65)?, number(4, "vibrato", 0.0)?, decay, &mut ctx.rng,
+            )))
         }
         "pluck" => {
             let freq = match ea.get(0, &["freq", "note", "f"]) {
@@ -919,7 +963,13 @@ fn eval_call(ctx: &mut EvalContext, name: &str, ea: &EvalArgs, span: Span) -> Re
                 time: seconds(&["glide_time", "glide_tau"], 0.25 * ctx.duration_sec.max(0.01))?,
             };
 
-            Ok(Value::Audio(generators::modes_bank_glide(
+            let sweep = match ea.get_named(&["glide_curve"]) {
+                Some((Value::String(s), _)) if s == "exp" => true,
+                Some((Value::String(s), _)) if s == "settle" => false,
+                Some(_) => return Err("modes(): glide_curve must be exp or settle".into()),
+                None => false,
+            };
+            gated(ctx, ea, Value::Audio(generators::modes_with_curve(
                 sr,
                 frames,
                 base_hz,
@@ -928,10 +978,17 @@ fn eval_call(ctx: &mut EvalContext, name: &str, ea: &EvalArgs, span: Span) -> Re
                 decay_scale,
                 spread,
                 glide,
+                sweep,
             )))
         }
-        "voice" | "vox" => eval_voice(ctx, ea, sr, frames),
-        "texture" | "foley_noise" => eval_texture(ctx, ea, sr, frames),
+        "voice" | "vox" => {
+            let voice = eval_voice(ctx, ea, sr, frames)?;
+            gated(ctx, ea, voice)
+        }
+        "texture" | "foley_noise" => {
+            let texture = eval_texture(ctx, ea, sr, frames)?;
+            gated(ctx, ea, texture)
+        }
         "partials" | "sms" => {
             let spec = match ea.get(0, &["spec", "tracks", "data"]) {
                 Some((Value::String(s), _)) => s.clone(),
@@ -1961,6 +2018,14 @@ fn eval_stage(
                 Some((Value::Number(v, Unit::Db), _)) => effects::normalize_peak(&mut buf, *v),
                 Some((Value::Number(v, _), _)) => effects::normalize_lufs(&mut buf, *v),
                 _ => effects::normalize_lufs(&mut buf, -14.0),
+            }
+            // Optional static headroom for high-crest percussion: don't drive
+            // the downstream lookahead limiter into reshaping the attack.
+            if let Some((v, sp)) = ea.get_named(&["ceiling"]) {
+                let ceiling = ctx.to_num(v, *sp)?.0.min(0.0);
+                if buf.peak_linear() > db_to_linear(ceiling) {
+                    effects::normalize_peak(&mut buf, ceiling);
+                }
             }
             Ok(buf)
         }

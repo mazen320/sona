@@ -19,8 +19,8 @@
 use super::fft::Fft;
 use super::loss::{SpectralLoss, Weights};
 use super::optim::{Found, adam, lbfgs};
-use crate::dsp::shaped::{CONTROL, early, formant, interp, knot, sing, split_bands, voice_frames};
-use crate::dsp::{Rng, TAU};
+use crate::dsp::shaped::{CONTROL, cutoff, early, formant, interp, knot, sing, split_bands, voice_frames};
+use crate::dsp::TAU;
 use std::fmt::Write;
 
 /// Parameters of one formant besides its frequency knots: bandwidth, gain.
@@ -74,6 +74,8 @@ pub struct Bank {
     sample_rate: u32,
     len: usize,
     parts: Vec<Part>,
+    gated: bool,
+    sweep: bool,
 }
 
 fn spread(g: &mut [f64], i: usize, len: usize, d: f64) {
@@ -94,7 +96,7 @@ struct VoiceFrames {
 
 impl Bank {
     pub fn params(&self) -> usize {
-        self.parts.iter().map(Part::size).sum()
+        self.parts.iter().map(Part::size).sum::<usize>() + if self.gated { 2 } else { 0 }
     }
 
     /// Model plus a starting point measured from the target.
@@ -141,9 +143,7 @@ impl Bank {
             parts.push(Part::Voice { pitch, level, formants: shape.formants, glide });
         }
         if shape.noise_bands > 0 {
-            let mut rng = Rng::new(TEXTURE_SEED);
-            let noise: Vec<f64> = (0..len).map(|_| rng.next_bipolar()).collect();
-            let bands = split_bands(&noise, sr, shape.noise_bands);
+            let bands = crate::dsp::shaped::band_noise(sample_rate, len, shape.noise_bands, TEXTURE_SEED);
             let knots = shape.noise_knots.max(2);
             // Tonal parts claim most of the energy; start the texture below it.
             let share = if parts.is_empty() { 1.0 } else { 0.3 };
@@ -156,7 +156,85 @@ impl Bank {
             }
             parts.push(Part::Texture { bands, knots });
         }
-        (Bank { sample_rate, len, parts }, x)
+        (Bank { sample_rate, len, parts, gated: false, sweep: false }, x)
+    }
+
+    /// Append a shared, trainable note-off. Applying this to the sum is
+    /// equivalent to applying it to each printed layer, including the noise.
+    pub fn set_gate(&mut self, x: &mut Vec<f64>, gate: f64, release: f64) {
+        if self.gated {
+            x.truncate(x.len() - 2);
+        }
+        self.gated = true;
+        x.extend([gate.max(0.0001).ln(), release.max(0.001).ln()]);
+    }
+
+    /// Seed an exponential chirp and its overtones from the fitted log-Hz
+    /// ridge. Each can subsequently bend and decay independently.
+    pub(crate) fn sweep(target: &[f64], sr: u32, hz: f64, slope: f64, seconds: f64, echo: Option<f64>) -> (Self, Vec<f64>) {
+        let shape = Shape { noise_bands: 8, noise_knots: 9, ..Shape::default() };
+        let (mut bank, mut x) = Self::analyse(target, sr, shape);
+        let time = seconds.min(2.9 / slope.abs()).max(0.002);
+        let ratio = (slope * time).clamp(-2.9, 2.9);
+        let mut onsets = Vec::new();
+        let amp = rms(target, 0, (0.04 * sr as f64) as usize).max(1e-5);
+        for h in [1.0, 2.0, 3.0, 5.0, 7.0] {
+            if hz * h * ratio.exp().max(1.0) < 0.46 * sr as f64 {
+                onsets.push(0);
+                x.extend([(hz * h).ln(), (seconds / 4.0).ln(), (amp / h).ln(), ratio, time.ln()]);
+            }
+        }
+        if let Some(delay) = echo {
+            for h in [1.0, 3.0] {
+                let onset = (delay * sr as f64).round() as usize;
+                if onset < target.len() && hz * h * ratio.exp().max(1.0) < 0.46 * sr as f64 {
+                    onsets.push(onset);
+                    x.extend([(hz * h).ln(), (seconds / 4.0).ln(), (0.25 * amp / h).ln(), ratio, time.ln()]);
+                }
+            }
+        }
+        bank.parts.push(Part::Glides { onsets });
+        bank.sweep = true;
+        (bank, x)
+    }
+
+    /// Fit the spectrum of each strike in isolation. Otherwise a quiet
+    /// second note (or a note beyond the first FFT window) loses its modes.
+    pub(crate) fn strikes(target: &[f64], sr: u32, starts: &[usize], count: usize) -> (Self, Vec<f64>) {
+        let shape = Shape { noise_bands: 8, noise_knots: 12, ..Shape::default() };
+        let (mut bank, mut x) = Self::analyse(target, sr, shape);
+        let mut onsets = vec![];
+        for (i, &start) in starts.iter().enumerate() {
+            let stop = starts.get(i + 1).copied().unwrap_or(target.len());
+            if stop <= start + 512 || stop > target.len() {
+                continue;
+            }
+            for (hz, tau, amp, _) in find_modes(&target[start..stop], sr as f64, count, &[]) {
+                onsets.push(start);
+                x.extend([hz.ln(), tau.ln(), amp.ln()]);
+            }
+        }
+        bank.parts.push(Part::Modes { onsets });
+        (bank, x)
+    }
+
+    /// A different prior for mallet hits. Seed ratios and relative damping
+    /// from the material, then free every mode for the gradient fit.
+    pub(crate) fn resonances(target: &[f64], sr: u32, hits: &[(usize, f64, f64, f64, &str)]) -> (Self, Vec<f64>) {
+        let shape = Shape { noise_bands: 8, noise_knots: 12, ..Shape::default() };
+        let (mut bank, mut x) = Self::analyse(target, sr, shape);
+        let mut onsets = vec![];
+        for &(start, hz, decay, gain, material) in hits {
+            let at = start + (0.0015 * sr as f64).round() as usize;
+            for &(ratio, amp, damping) in crate::dsp::generators::modal_table(material) {
+                if at < target.len() && hz * ratio < 0.46 * sr as f64 {
+                    onsets.push(at);
+                    x.extend([(hz * ratio).ln(), (decay * damping / 4.6).max(MIN_TAU).ln(), (amp * gain).max(1e-6).ln()]);
+                }
+            }
+        }
+        bank.parts.push(Part::Modes { onsets });
+        (bank, x)
     }
 
     /// Typical step per parameter.
@@ -177,6 +255,9 @@ impl Bank {
                 }
                 Part::Texture { .. } => s.extend(vec![1.0; p.size()]),
             }
+        }
+        if self.gated {
+            s.extend([0.06, 0.6]);
         }
         s
     }
@@ -223,9 +304,17 @@ impl Bank {
         let (mut env, mut phase, mut settle, mut by_ratio, mut by_time) = (m[2].exp(), 0.0, 1.0, 0.0, 0.0);
         for j in 0..self.mode_len(m, onset) {
             f(j, env, phase, by_ratio, by_time);
-            let r = (ln_r * (1.0 - settle)).exp();
-            by_ratio += w0 * r * (1.0 - settle);
-            by_time -= w0 * r * ln_r * settle * j as f64 / (time * sr);
+            let u = j as f64 / (time * sr);
+            let bend = if self.sweep { u.min(1.0) } else { 1.0 - settle };
+            let r = (ln_r * bend).exp();
+            by_ratio += w0 * r * bend;
+            if self.sweep {
+                if u < 1.0 {
+                    by_time -= w0 * r * ln_r * u;
+                }
+            } else {
+                by_time -= w0 * r * ln_r * settle * j as f64 / (time * sr);
+            }
             phase += w0 * r;
             settle *= fall;
             env *= fade;
@@ -233,6 +322,12 @@ impl Bank {
     }
 
     pub fn render(&self, x: &[f64]) -> Vec<f64> {
+        let mut out = self.dry(x);
+        self.apply_gate(x, &mut out, None);
+        out
+    }
+
+    fn dry(&self, x: &[f64]) -> Vec<f64> {
         let mut out = vec![0.0; self.len];
         let mut at = 0;
         for part in &self.parts {
@@ -241,6 +336,24 @@ impl Bank {
             self.render_part(part, p, &mut out);
         }
         out
+    }
+
+    /// In the reverse pass `signal` is the incoming sample gradient. Accumulate
+    /// dL/d(log times) before multiplying by the envelope for the inner graph.
+    fn apply_gate(&self, x: &[f64], signal: &mut [f64], dry: Option<&[f64]>) -> [f64; 2] {
+        let mut grad = [0.0; 2];
+        if self.gated {
+            let (gate, release) = (x[x.len() - 2].exp(), x[x.len() - 1].exp());
+            for (i, s) in signal.iter_mut().enumerate().skip((gate * self.sr()) as usize) {
+                let (a, dg, dr) = cutoff(i as f64 / self.sr(), gate, release);
+                if let Some(y) = dry {
+                    grad[0] += *s * y[i] * dg;
+                    grad[1] += *s * y[i] * dr;
+                }
+                *s *= a;
+            }
+        }
+        grad
     }
 
     fn render_part(&self, part: &Part, p: &[f64], out: &mut [f64]) {
@@ -277,7 +390,16 @@ impl Bank {
 
     /// `dL/dx` given `g = dL/d audio`.
     pub fn backward(&self, x: &[f64], g: &[f64]) -> Vec<f64> {
+        let dry = self.gated.then(|| self.dry(x));
+        self.pullback(x, g.to_vec(), dry.as_deref())
+    }
+
+    fn pullback(&self, x: &[f64], mut samples: Vec<f64>, dry: Option<&[f64]>) -> Vec<f64> {
         let mut grad = vec![0.0; x.len()];
+        if self.gated {
+            grad[x.len() - 2..].copy_from_slice(&self.apply_gate(x, &mut samples, dry));
+        }
+        let g = samples.as_slice();
         let mut at = 0;
         for part in &self.parts {
             let range = at..at + part.size();
@@ -311,8 +433,11 @@ impl Bank {
     }
 
     pub fn value_and_grad(&self, x: &[f64], loss: &SpectralLoss, w: &Weights) -> (f64, Vec<f64>) {
-        let (v, g) = loss.value_and_grad(&self.render(x), w);
-        (v, self.backward(x, &g))
+        let mut audio = self.dry(x);
+        let dry = self.gated.then(|| audio.clone());
+        self.apply_gate(x, &mut audio, None);
+        let (v, g) = loss.value_and_grad(&audio, w);
+        (v, self.pullback(x, g, dry.as_deref()))
     }
 
     fn gains(&self, p: &[f64], mut f: impl FnMut(usize, f64)) {
@@ -487,6 +612,11 @@ impl Bank {
         let rms = |v: &[f64]| (v.iter().map(|s| s * s).sum::<f64>() / v.len().max(1) as f64).sqrt();
         let total = rms(&self.render(x)).max(1e-12);
         let ms = |samples: f64| format!("{}ms", trim(samples / sr * 1000.0, 2));
+        let gate = if self.gated {
+            format!(", gate={}*length, release={}", ms(x[x.len() - 2].exp() * sr), ms(x[x.len() - 1].exp() * sr))
+        } else {
+            String::new()
+        };
         let mut lines: Vec<(String, String)> = Vec::new();
         let name = |base: &str, lines: &[(String, String)]| {
             let n = lines.iter().filter(|l| l.0.trim_end_matches(char::is_numeric) == base).count();
@@ -531,7 +661,7 @@ impl Bank {
                         let sum: f64 = m.iter().map(|v| (v[2] - top).exp()).sum();
                         let onset = if n0 > 0 { format!(", onset={}", ms(n0 as f64)) } else { String::new() };
                         let code = format!(
-                            "modes({}Hz*tune, ratios=\"{}\", decays=\"{}\", amps=\"{}\", decay=length{onset}, spread=0) * {}",
+                            "modes({}Hz*tune, ratios=\"{}\", decays=\"{}\", amps=\"{}\", decay=length{onset}{gate}, spread=0) * {}",
                             trim(m[0][0].exp(), 3),
                             list(&|v| (v[0] - m[0][0]).exp()),
                             list(&|v| 4.6 * Self::tau(v)),
@@ -550,11 +680,12 @@ impl Bank {
                         }
                         let ratio = m[3].clamp(-MAX_LN_RATIO, MAX_LN_RATIO).exp();
                         let onset = if n0 > 0 { format!(", onset={}", ms(n0 as f64)) } else { String::new() };
+                        let curve = if self.sweep { ", glide_curve=exp" } else { "" };
                         let code = format!(
-                            "modes({}Hz*tune, ratios=\"1\", decays=\"{}\", glide={}, glide_time={}{onset}, decay=length, spread=0) * {}",
+                            "modes({}Hz*tune, ratios=\"1\", decays=\"{}\", glide={}, glide_time={}{curve}{onset}{gate}, decay=length, spread=0) * {}",
                             trim(m[0].exp(), 3),
                             trim(4.6 * Self::tau(m), 4),
-                            trim(ratio, 4),
+                            trim(ratio, if self.sweep { 7 } else { 4 }),
                             ms(m[4].exp().clamp(GLIDE_TIME.0, GLIDE_TIME.1) * sr),
                             sig(m[2].exp()),
                         );
@@ -578,7 +709,7 @@ impl Bank {
                     let clamped: Vec<f64> = kp.iter().map(|k| k.clamp(20f64.ln(), 4000f64.ln())).collect();
                     let shapes: Vec<&[f64]> = rest[..formants * step].chunks_exact(step).collect();
                     let code = format!(
-                        "voice(\"{}\", level=\"{}dB\", formants=\"{}\", widths=\"{}\", gains=\"{}dB\", tilt={}, tune=tune)",
+                        "voice(\"{}\", level=\"{}dB\", formants=\"{}\", widths=\"{}\", gains=\"{}dB\", tilt={}, tune=tune{gate})",
                         knots(&clamped, 3, 1e-4),
                         kl.iter().map(|&k| db(k)).collect::<Vec<_>>().join(">"),
                         shapes.iter().map(|q| knots(&q[..*glide], 1, 1e-3)).collect::<Vec<_>>().join(", "),
@@ -603,7 +734,7 @@ impl Bank {
                             }
                         })
                         .collect();
-                    lines.push((name("air", &lines), format!("texture(bands=\"{}dB\", seed={TEXTURE_SEED})", bands.join(", "))));
+                    lines.push((name("air", &lines), format!("texture(bands=\"{}dB\", seed={TEXTURE_SEED}{gate})", bands.join(", "))));
                 }
             }
         }
@@ -619,7 +750,7 @@ impl Bank {
         if body.contains("*tune") || body.contains("=tune") {
             out.push_str("param tune = 1 (0.5..2)\n");
         }
-        if body.contains("=length") {
+        if body.contains("=length") || body.contains("*length") {
             out.push_str("param length = 1 (0.4..1.6)\n");
         }
         out.push_str(&body);
@@ -685,7 +816,9 @@ fn find_modes(x: &[f64], sr: f64, count: usize, swept: &[(f64, f64)]) -> Vec<(f6
         }
     }
     let hop = 256;
-    let width = 1024;
+    // A 50 ms input at 8 kHz has only 400 samples. Keep the first
+    // analysis window inside the signal so the decay track isn't empty.
+    let width = 1024.min(x.len());
     kept.iter()
         .map(|&(hz, _)| {
             let w = TAU * hz / sr;
@@ -848,6 +981,7 @@ fn track_pitch(x: &[f64], sr: f64, knots: usize) -> Vec<f64> {
 mod tests {
     use super::*;
     use crate::dsl::{self, RenderOptions};
+    use crate::dsp::Rng;
     use crate::dsp::generators::modes_bank;
 
     const SR: u32 = 44_100;
@@ -881,6 +1015,39 @@ mod tests {
             };
             let want = (at(h) - at(-h)) / (2.0 * h);
             assert!((grad[i] - want).abs() < 1e-3 * want.abs().max(1.0), "param {i}: {} vs {want}", grad[i]);
+        }
+    }
+
+    #[test]
+    fn release_and_sweep_adjoints_match_finite_differences() {
+        let target = render("duration 120ms\nmix(modes(550Hz), texture(4, seed=22) * 0.2)");
+        let shape = Shape { modes: 3, glides: 1, noise_bands: 4, noise_knots: 4, ..Shape::default() };
+        for (mut bank, mut x) in [
+            Bank::analyse(&target, SR, shape),
+            Bank::sweep(&target, SR, 1220.0, -16.0, 0.06123, None),
+        ] {
+            bank.set_gate(&mut x, 0.07123, 0.02345);
+            let grad = bank.backward(&x, &target);
+            let n = x.len();
+            assert_eq!(n, bank.params());
+            assert_eq!(n, bank.scales().len());
+            assert!(grad[n - 2].abs() > 1e-6 && grad[n - 1].abs() > 1e-6);
+            for i in n - 2 - GLIDE..n {
+                let value = |h| {
+                    let mut p = x.clone();
+                    p[i] += h;
+                    bank.render(&p).iter().zip(&target).map(|(a, b)| a * b).sum::<f64>()
+                };
+                let fd = (value(1e-6) - value(-1e-6)) / 2e-6;
+                assert!((fd - grad[i]).abs() < 1e-4 * fd.abs().max(1.0), "{i}: {fd} vs {}", grad[i]);
+            }
+            let code = bank.emit(&x, -14.0);
+            assert!(code.contains("gate=") && code.contains("release="));
+            let audio = render(code.split(" |> normalize").next().unwrap());
+            assert!(audio[4200..].iter().all(|&v| v == 0.0));
+            let error = bank.render(&x).iter().zip(&audio).map(|(a, b)| (a - b).powi(2)).sum::<f64>();
+            let energy = audio.iter().map(|a| a * a).sum::<f64>();
+            assert!(error / energy < 0.002, "{}\n{code}", error / energy);
         }
     }
 

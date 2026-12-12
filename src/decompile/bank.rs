@@ -42,7 +42,7 @@ fn level_like(b: &AudioBuffer, like: &AudioBuffer) -> AudioBuffer {
 }
 
 /// Gradient steps for screening each shape and for the final fit.
-fn budget(effort: f64) -> (usize, usize) {
+pub(super) fn budget(effort: f64) -> (usize, usize) {
     let e = effort.clamp(0.01, 1.0);
     ((24.0 + 40.0 * e) as usize, (90.0 + 500.0 * e) as usize)
 }

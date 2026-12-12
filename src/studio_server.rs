@@ -253,7 +253,9 @@ fn handle_api_render(stream: &mut TcpStream, body: &[u8]) -> Result<(), String> 
 }
 
 fn handle_api_reverse(stream: &mut TcpStream, body: &[u8], query: &str) -> Result<(), String> {
-    let (mode, effort) = if query.contains("mode=ddsp") {
+    let (mode, effort) = if query.contains("mode=auto") {
+        (ReverseMode::Auto, 0.1)
+    } else if query.contains("mode=ddsp") {
         (ReverseMode::Ddsp, 0.08)
     } else if query.contains("mode=bank") {
         (ReverseMode::Bank, 0.1)

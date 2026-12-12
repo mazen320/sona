@@ -397,8 +397,34 @@ fn bankmode_bench() {
     all.push(("sfx-sword-clash".into(), render(sona::presets::PRESETS.iter().find(|p| p.name == "sfx-sword-clash").unwrap().code, SR, &[]).unwrap()));
     all.push(("sung vowel".into(), sung()));
     all.push(("plate".into(), plate()));
-    let (mut a, mut b, mut n) = ([0.0; 3], [0.0; 3], 0.0);
+    let auto_only = std::env::args().any(|s| s == "auto-only");
+    let proofs = std::env::args().any(|s| s == "proofs");
+    let mut report = String::from("sound,ddsp,bank,auto,ddsp_s,bank_s,auto_s,model,hf_diff_max\n");
+    let (mut a, mut b, mut c, mut n) = ([0.0; 3], [0.0; 3], [0.0; 3], 0.0);
     for (name, audio) in all.iter().filter(|s| only.as_ref().is_none_or(|o| s.0.contains(o.as_str()))) {
+        let clock = Instant::now();
+        let auto = sona::decompile::auto::decompile(audio, effort).unwrap();
+        let elapsed = clock.elapsed().as_secs_f64();
+        let cmp = sona::analysis::compare(&auto.reference, &auto.audio);
+        let qa = sona::analysis::analyze(&auto.audio);
+        assert_eq!((qa.verdict.as_str(), qa.clipping_samples), ("pass", 0));
+        if proofs {
+            let stem: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+            let base = format!("target/auto-{stem}");
+            let wav = sona::wav::encode_wav(&auto.audio, sona::wav::WavFormat::Pcm16);
+            std::fs::write(format!("{base}.wav"), wav).unwrap();
+            std::fs::write(format!("{base}.sona"), &auto.code).unwrap();
+            std::fs::write(format!("{base}.png"), sona::png::render_proof_png(&auto.audio, &qa, name)).unwrap();
+        }
+        print!("{name:18} auto {elapsed:5.2}s p{:5.1} o{:5.1} hf {:.3} [{}]", cmp.perceptual_match_pct, cmp.overall_match_pct, qa.hf_diff_max, auto.model);
+        for (s, v) in c.iter_mut().zip([elapsed, cmp.perceptual_match_pct, cmp.overall_match_pct]) {
+            *s += v;
+        }
+        n += 1.0;
+        if auto_only {
+            println!();
+            continue;
+        }
         let t = Target::new(audio.clone()).unwrap();
         let clock = Instant::now();
         let d = decompile_with(&t, Engine::Gradient, effort, false).unwrap();
@@ -408,9 +434,16 @@ fn bankmode_bench() {
         let f = sona::decompile::bank::decompile(audio, effort).unwrap();
         let fs = clock.elapsed().as_secs_f64();
         let fc = sona::analysis::compare(&f.reference, &f.audio);
+        if proofs {
+            report.push_str(&format!(
+                "{name},{:.6},{:.6},{:.6},{ds:.4},{fs:.4},{elapsed:.4},{},{:.5}\n",
+                dc.perceptual_match_pct, fc.perceptual_match_pct, cmp.perceptual_match_pct, auto.model, qa.hf_diff_max
+            ));
+            std::fs::write("target/ddsp-benchmark.csv", &report).unwrap();
+        }
         let qa = sona::analysis::analyze(&f.audio);
         println!(
-            "{name:18} ddsp {ds:5.1}s p{:5.1} o{:5.1} | bank {fs:5.1}s p{:5.1} o{:5.1} clip {} hf {:.3} [{}]",
+            " | ddsp {ds:5.1}s p{:5.1} o{:5.1} | bank {fs:5.1}s p{:5.1} o{:5.1} clip {} hf {:.3} [{}]",
             dc.perceptual_match_pct, dc.overall_match_pct, fc.perceptual_match_pct, fc.overall_match_pct, qa.clipping_samples, qa.hf_diff_max, f.model
         );
         for (s, v) in a.iter_mut().zip([ds, dc.perceptual_match_pct, dc.overall_match_pct]) {
@@ -419,9 +452,11 @@ fn bankmode_bench() {
         for (s, v) in b.iter_mut().zip([fs, fc.perceptual_match_pct, fc.overall_match_pct]) {
             *s += v;
         }
-        n += 1.0;
     }
-    println!("mean ddsp {:.1}s p{:.1} o{:.1} | bank {:.1}s p{:.1} o{:.1}", a[0] / n, a[1] / n, a[2] / n, b[0] / n, b[1] / n, b[2] / n);
+    println!("mean auto {:.2}s p{:.1} o{:.1}", c[0] / n, c[1] / n, c[2] / n);
+    if !auto_only {
+        println!("mean ddsp {:.1}s p{:.1} o{:.1} | bank {:.1}s p{:.1} o{:.1}", a[0] / n, a[1] / n, a[2] / n, b[0] / n, b[1] / n, b[2] / n);
+    }
 }
 
 fn main() {

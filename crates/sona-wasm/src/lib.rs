@@ -248,6 +248,7 @@ pub extern "C" fn sona_reverse(wav_ptr: *const u8, wav_len: usize) -> u64 {
 /// Flags 2 (direct gain genes) and 3 (fit and distill) return an experimental
 /// code-only response. Flags 0 and 1 retain the existing reverse response, and
 /// flag 4 fits the DDSP bank (`modes()` / `voice()` / `texture()` layers).
+/// Flag 5 compares a screened bank and a short gradient recipe on the judge.
 #[unsafe(no_mangle)]
 pub extern "C" fn sona_reverse_mode(wav_ptr: *const u8, wav_len: usize, mode_flag: u32) -> u64 {
     if wav_ptr.is_null() || wav_len < 44 {
@@ -288,6 +289,7 @@ pub extern "C" fn sona_reverse_mode(wav_ptr: *const u8, wav_len: usize, mode_fla
     let (mode, effort) = match mode_flag {
         1 => (ReverseMode::Synth, 0.25),
         4 => (ReverseMode::Bank, 0.05),
+        5 => (ReverseMode::Auto, 0.05),
         _ => (ReverseMode::HiFi, 0.25),
     };
     let res = match reverse::reverse_audio(

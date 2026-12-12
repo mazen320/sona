@@ -231,6 +231,129 @@ pub fn pluck(
     AudioBuffer::from_mono(sample_rate, out)
 }
 
+/// Open bore waveguide. The loop filter is a symmetric three-tap FIR (one
+/// sample of phase delay) followed by a first-order Thiran allpass. Matching
+/// phase at the fundamental rather than at DC keeps the top octave in tune.
+#[allow(clippy::too_many_arguments)]
+pub fn pipe(
+    sample_rate: u32,
+    frames: usize,
+    freq: f64,
+    breath: f64,
+    jet: f64,
+    bright: f64,
+    vibrato: f64,
+    decay: f64,
+    rng: &mut Rng,
+) -> AudioBuffer {
+    let finite = |v: f64, default| if v.is_finite() { v } else { default };
+    let sr = sample_rate.clamp(8000, 192000) as f64;
+    let hz = finite(freq, 440.0).clamp(20.0, sr * 0.2);
+    let period = sr / hz;
+    let frames = frames.min(crate::dsp::MAX_BUFFER_FRAMES);
+    let breath = finite(breath, 0.0).clamp(0.0, 1.0);
+    let jet = finite(jet, 0.5).clamp(0.0, 1.0);
+    let bright = finite(bright, 0.5).clamp(0.0, 1.0);
+    let decay = finite(decay, 1.0).clamp(0.02, 30.0);
+    let gain = (-std::f64::consts::LN_10 * 2.0 / (hz * decay)).exp().min(0.9985);
+    // Keep fractional delay in [0.5,1.5) so the allpass pole stays away
+    // from the unit circle, including when the period is an integer.
+    let size = (period - 1.5).floor() as usize;
+    let frac = period - size as f64 - 1.0;
+    let half = std::f64::consts::PI / period;
+    let d = (half * frac).tan() / half.tan();
+    let a = (1.0 - d) / (1.0 + d);
+    let loss = (0.02 + 0.21 * (1.0 - bright)) * (period / 100.0).powi(2).min(1.0);
+    let mut bore = vec![0.0; size];
+    let (mut p1, mut p2, mut ap) = (0.0, 0.0, 0.0);
+    let (mut air, mut dc) = (0.0, 0.0);
+    let air_coeff = 1.0 - (-TAU * (800.0 + 4000.0 * bright) / sr).exp();
+    let dc_coeff = 1.0 - (-TAU * 180.0 / sr).exp();
+    // Vibrato modulates the radiation tap only, not the lossless feedback
+    // path. The maximum slope of the variable delay sets the pitch excursion.
+    let rate = 5.2;
+    let depth = finite(vibrato, 0.0).clamp(0.0, 60.0);
+    let excursion = (2f64.powf(depth / 1200.0) - 1.0) * sr / (TAU * rate);
+    let mut tap = vec![0.0; (2.0 * excursion).ceil() as usize + 2];
+    let mut out = Vec::with_capacity(frames);
+    for i in 0..frames {
+        let t = i as f64 / sr;
+        let y = bore[i % size];
+        let damp = p1 + loss * (y + p2 - 2.0 * p1);
+        (p2, p1) = (p1, y);
+        let reflected = a * damp + ap;
+        ap = damp - a * reflected;
+        // One bipolar jet pulse excites the pipe, then filtered turbulence.
+        // The antisymmetric pulse carries no steady pressure into the bore.
+        let phase = TAU * t * hz;
+        let pulse = if phase < TAU {
+            let flow = phase.sin() * (1.0 + jet * 0.78 * phase.cos());
+            0.55 * ((1.0 + 2.5 * jet) * flow).tanh()
+        } else {
+            0.0
+        };
+        air += air_coeff * (rng.next_bipolar() - air);
+        dc += dc_coeff * (air - dc);
+        let wind = breath * 0.06 * (air - dc) * (-4.6 * t / decay).exp();
+        bore[i % size] = (pulse + wind + gain * reflected).clamp(-1.0, 1.0);
+        let len = tap.len();
+        tap[i % len] = reflected;
+        let delay = excursion * (1.0 - (TAU * rate * t).cos());
+        let k = (i + len - delay.floor() as usize) % len;
+        let v = tap[k] + delay.fract() * (tap[(k + len - 1) % len] - tap[k]);
+        let smooth = |v: f64| {
+            let u = v.min(1.0);
+            u * u * (3.0 - 2.0 * u)
+        };
+        let env = smooth(t / 0.012) * smooth((frames - 1 - i) as f64 / (sr * 0.025));
+        out.push((v.clamp(-0.95, 0.95) * env) as f32);
+    }
+    AudioBuffer::from_mono(sample_rate, out)
+}
+
+#[cfg(test)]
+mod pipe_tests {
+    use super::*;
+
+    #[test]
+    fn pipe_tracks_fractional_periods_across_octaves() {
+        let mut worst = 0.0f64;
+        for sr in [44100, 48000] {
+            for note in [55.0, 110.0, 220.0, 261.6256, 440.0, 880.0, 1760.0, 3520.0] {
+                let b = pipe(sr, sr as usize, note, 0.0, 0.45, 0.65, 0.0, 3.0, &mut Rng::new(1));
+                // Estimate pitch from interpolated rising zero crossings, not
+                // the (known) delay length. Exclude the attack and release.
+                let crossings: Vec<_> = b.left[sr as usize / 10..sr as usize * 7 / 10]
+                    .windows(2).enumerate()
+                    .filter(|(_, y)| y[0] <= 0.0 && y[1] > 0.0)
+                    .map(|(i, y)| i as f64 + f64::from(-y[0] / (y[1] - y[0])))
+                    .collect();
+                assert!(crossings.len() > 20, "{note} Hz: {}", crossings.len());
+                let measured = sr as f64 * (crossings.len() - 1) as f64 / (crossings.last().unwrap() - crossings[0]);
+                let cents = (1200.0 * (measured / note).log2()).abs();
+                assert!(cents < 1.0, "{note} -> {measured} at {sr}: {cents} cents");
+                worst = worst.max(cents);
+            }
+        }
+        println!("pipe: worst pitch error {worst:.4} cents");
+    }
+
+    #[test]
+    fn pipe_stays_bounded_at_extremes_and_releases_to_silence() {
+        for v in [f64::NAN, f64::INFINITY, -1e100, 0.0, 1e100] {
+            for sr in [8000, 44100, 192000] {
+                let b = pipe(sr, 65536, v, v, v, v, v, v, &mut Rng::new(9));
+                assert!(b.left.iter().all(|x| x.is_finite() && x.abs() <= 0.951));
+                assert_eq!((b.left[0], b.left[b.len() - 1]), (0.0, 0.0));
+            }
+        }
+        let b = pipe(44100, 44100, 440.0, 0.0, 0.8, 1.0, 0.0, 0.3, &mut Rng::new(3));
+        assert!(b.peak_linear() > 0.1);
+        assert!(b.left[35000..].iter().all(|x| x.abs() < 1e-4));
+        assert!(pipe(8000, 0, 440.0, 0.0, 0.0, 1.0, 0.0, 1.0, &mut Rng::new(1)).is_empty());
+    }
+}
+
 /// Frequency sweep (linear or exponential curve) — ideal for lasers, UI transitions, risers, impacts.
 pub fn chirp(
     sample_rate: u32,
@@ -1150,6 +1273,22 @@ pub fn modes_bank_glide(
     spread: f64,
     glide: Glide,
 ) -> AudioBuffer {
+    modes_with_curve(sample_rate, frames, base_hz, mode_specs, attack_sec, decay_scale, spread, glide, false)
+}
+
+/// With `sweep`, reach the ratio at `time` at a constant speed in octaves/s.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn modes_with_curve(
+    sample_rate: u32,
+    frames: usize,
+    base_hz: f64,
+    mode_specs: &[(f64, f64, f64)],
+    attack_sec: f64,
+    decay_scale: f64,
+    spread: f64,
+    glide: Glide,
+    sweep: bool,
+) -> AudioBuffer {
     let mut left = vec![0.0f64; frames];
     let mut right = vec![0.0f64; frames];
     let sr = sample_rate as f64;
@@ -1160,7 +1299,8 @@ pub fn modes_bank_glide(
     let onset = ((glide.onset.max(0.0) * sr).round() as usize).min(frames);
     let ln_ratio = if glide.ratio.is_finite() && glide.ratio > 0.0 { glide.ratio.clamp(0.05, 20.0).ln() } else { 0.0 };
     let gliding = ln_ratio.abs() > 1e-9;
-    let fall = (-1.0 / (glide.time.clamp(1e-4, 30.0) * sr)).exp();
+    let time = glide.time.clamp(1e-4, 30.0) * sr;
+    let fall = (-1.0 / time).exp();
 
     let mut active_gain = 0.0f64;
     for (idx, &(ratio, decay_s, amp)) in mode_specs.iter().enumerate() {
@@ -1203,7 +1343,8 @@ pub fn modes_bank_glide(
                 let val = phase.sin() * amp * atk * env;
                 left[i] += val * gl;
                 right[i] += val * gr;
-                phase += w * (ln_ratio * (1.0 - settle)).exp();
+                let u = if sweep { (j as f64 / time).min(1.0) } else { 1.0 - settle };
+                phase += w * (ln_ratio * u).exp();
                 settle *= fall;
                 env *= damp;
                 continue;
